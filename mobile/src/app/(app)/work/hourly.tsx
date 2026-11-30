@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFocusEffect } from "expo-router";
-import { StyleSheet, TouchableOpacity } from "react-native";
+import { StyleSheet, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { ThemedText } from "@/components/themed-text";
@@ -20,6 +20,25 @@ import {
   type SignOnStatus,
 } from "@/lib/staff-api";
 import { useTheme } from "@/hooks/use-theme";
+import {
+  breakLabel,
+  computeBreakState,
+  startLabel,
+  type BreakKind,
+} from "@/lib/breaks";
+import { cancelBreakReminders, scheduleBreakReminders } from "@/lib/notifications";
+
+// 75000 -> "1:15"
+function formatMinSec(ms: number) {
+  const total = Math.floor(Math.abs(ms) / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+// -> "10:45am"
+function formatClock(d: Date) {
+  const h = d.getHours();
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
+}
 
 export default function HourlyWorkScreen() {
   const { staff } = useAuth();
@@ -31,6 +50,7 @@ export default function HourlyWorkScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [payToday, setPayToday] = useState<PayItem | null>(null);
+  const [remindersBlocked, setRemindersBlocked] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!staff) return;
@@ -57,17 +77,38 @@ export default function HourlyWorkScreen() {
     return () => clearInterval(timer);
   }, []);
 
-  async function withBusy(action: () => Promise<unknown>) {
+  // Returns true if the action succeeded.
+  async function withBusy(action: () => Promise<unknown>): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
       await action();
       await refresh();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
+      return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleStartBreak(kind: BreakKind) {
+    if (!staff || !shift) return;
+    const startedAt = new Date();
+    const ok = await withBusy(() => startBreak(staff.sessionToken, shift.shift_id));
+    if (!ok) return;
+    try {
+      setRemindersBlocked(!(await scheduleBreakReminders(kind, startedAt)));
+    } catch {
+      setRemindersBlocked(true);
+    }
+  }
+
+  async function handleEndBreak() {
+    if (!staff || !shift) return;
+    const ok = await withBusy(() => endBreak(staff.sessionToken, shift.shift_id));
+    if (ok) cancelBreakReminders().catch(() => {});
   }
 
   async function handleSignOff() {
@@ -96,6 +137,7 @@ export default function HourlyWorkScreen() {
 
   const openBreak = status?.breaks.find((b) => !b.end_time) ?? null;
   const signedOff = !!status?.sign_off_time;
+  const breakState = status ? computeBreakState(status.breaks, now) : null;
 
   let elapsedMs = 0;
   if (status) {
@@ -137,20 +179,60 @@ export default function HourlyWorkScreen() {
 
             {!signedOff && (
               <>
-                <TouchableOpacity
-                  style={[styles.button, { borderColor: theme.border, borderWidth: 1 }]}
-                  disabled={busy}
-                  onPress={() =>
-                    staff &&
-                    withBusy(() =>
-                      openBreak
-                        ? endBreak(staff.sessionToken, shift.shift_id)
-                        : startBreak(staff.sessionToken, shift.shift_id)
-                    )
-                  }
-                >
-                  <ThemedText>{openBreak ? "End break" : "Start break"}</ThemedText>
-                </TouchableOpacity>
+                {breakState?.mode === "onBreak" && (
+                  <View style={[styles.breakCard, { borderColor: theme.border }]}>
+                    <ThemedText type="small">{breakLabel(breakState.kind)}</ThemedText>
+                    {breakState.remainingMs === null ? (
+                      <ThemedText type="subtitle">{formatMinSec(breakState.elapsedMs)}</ThemedText>
+                    ) : breakState.remainingMs >= 0 ? (
+                      <ThemedText type="subtitle">{formatMinSec(breakState.remainingMs)} left</ThemedText>
+                    ) : (
+                      <ThemedText type="subtitle" themeColor="dangerText">
+                        {formatMinSec(breakState.remainingMs)} over
+                      </ThemedText>
+                    )}
+                    <TouchableOpacity
+                      style={[styles.button, { backgroundColor: theme.textPrimary }]}
+                      disabled={busy}
+                      onPress={handleEndBreak}
+                    >
+                      <ThemedText style={{ color: theme.bg, fontWeight: "600" }}>End break</ThemedText>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {breakState?.mode === "ready" && (
+                  <TouchableOpacity
+                    style={[styles.button, { borderColor: theme.border, borderWidth: 1 }]}
+                    disabled={busy}
+                    onPress={() => handleStartBreak(breakState.nextKind)}
+                  >
+                    <ThemedText>{startLabel(breakState.nextKind)}</ThemedText>
+                  </TouchableOpacity>
+                )}
+
+                {breakState?.mode === "waiting" && (
+                  <>
+                    {breakState.justEnded && (
+                      <View style={[styles.button, { borderColor: theme.border, borderWidth: 1, opacity: 0.5 }]}>
+                        <ThemedText>
+                          {breakLabel(breakState.justEnded.kind)} done · {formatMinSec(breakState.justEnded.durationMs)}
+                        </ThemedText>
+                      </View>
+                    )}
+                    <ThemedText type="small" themeColor="textMuted">
+                      {breakState.nextKind === "extra" ? "Next break" : breakLabel(breakState.nextKind)}{" "}
+                      available from {formatClock(breakState.availableAt)}
+                    </ThemedText>
+                  </>
+                )}
+
+                {remindersBlocked && breakState?.mode === "onBreak" && (
+                  <ThemedText type="small" themeColor="textMuted">
+                    Notifications are off, so you won&apos;t get break reminders. Turn them on in your phone&apos;s
+                    Settings.
+                  </ThemedText>
+                )}
 
                 <TouchableOpacity
                   style={[styles.button, { backgroundColor: theme.dangerText }]}
@@ -178,6 +260,7 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   safeArea: { flex: 1, padding: 24, gap: 16, alignItems: "center", justifyContent: "center" },
   timer: { fontSize: 48 },
+  breakCard: { width: "100%", borderWidth: 1, borderRadius: 8, padding: 16, gap: 8, alignItems: "center" },
   button: {
     borderRadius: 8,
     paddingVertical: 12,

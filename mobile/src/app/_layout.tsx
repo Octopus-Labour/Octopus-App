@@ -2,6 +2,8 @@ import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 
 import { AuthProvider } from "@/lib/auth-context";
 import { ThemeModeProvider, useThemeMode } from "@/lib/theme-context";
+// Registers the foreground notification handler (break reminders) at startup.
+import "@/lib/notifications";
 
 function RootLayoutNav() {
   const { effectiveTheme } = useThemeMode();
