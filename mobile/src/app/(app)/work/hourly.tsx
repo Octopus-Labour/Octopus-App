@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { useFocusEffect } from "expo-router";
 import { StyleSheet, TouchableOpacity } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { useAuth } from "@/lib/auth-context";
-import { formatDuration, formatMoney } from "@/lib/format";
+import { formatDuration, formatMoney, localISODate } from "@/lib/format";
 import {
   getMyPay,
   getMyShiftToday,
@@ -41,9 +42,15 @@ export default function HourlyWorkScreen() {
     }
   }, [staff]);
 
-  useEffect(() => {
-    refresh().finally(() => setLoading(false));
-  }, [refresh]);
+  // Reload every time the screen comes into view, so a shift rostered in the
+  // web app after the app was opened still shows up.
+  useFocusEffect(
+    useCallback(() => {
+      refresh()
+        .catch((e) => setError(e instanceof Error ? e.message : "Could not load your shift."))
+        .finally(() => setLoading(false));
+    }, [refresh])
+  );
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -66,7 +73,7 @@ export default function HourlyWorkScreen() {
   async function handleSignOff() {
     if (!staff || !shift) return;
     await withBusy(() => signOff(staff.sessionToken, shift.shift_id));
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localISODate();
     const rows = await getMyPay(staff.sessionToken, today, today);
     setPayToday(rows.find((r) => r.label === "Hourly") ?? null);
   }
@@ -77,7 +84,11 @@ export default function HourlyWorkScreen() {
     return (
       <ThemedView style={styles.container}>
         <SafeAreaView style={styles.safeArea}>
-          <ThemedText type="subtitle">Not rostered for hourly work today.</ThemedText>
+          {error ? (
+            <ThemedText themeColor="dangerText">{error}</ThemedText>
+          ) : (
+            <ThemedText type="subtitle">Not rostered for hourly work today.</ThemedText>
+          )}
         </SafeAreaView>
       </ThemedView>
     );

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { useFocusEffect } from "expo-router";
 import { ScrollView, StyleSheet, TextInput, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -70,9 +71,15 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
     }
   }, [staff, jobType]);
 
-  useEffect(() => {
-    refresh().finally(() => setLoading(false));
-  }, [refresh]);
+  // Reload every time the screen comes into view, so a shift or container
+  // added in the web app after the app was opened still shows up.
+  useFocusEffect(
+    useCallback(() => {
+      refresh()
+        .catch((e) => setError(e instanceof Error ? e.message : "Could not load your shift."))
+        .finally(() => setLoading(false));
+    }, [refresh])
+  );
 
   async function withBusy(action: () => Promise<unknown>) {
     setBusy(true);
@@ -159,7 +166,11 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
     return (
       <ThemedView style={styles.container}>
         <SafeAreaView style={styles.notRostered}>
-          <ThemedText type="subtitle">Not rostered for {jobType} work today.</ThemedText>
+          {error ? (
+            <ThemedText themeColor="dangerText">{error}</ThemedText>
+          ) : (
+            <ThemedText type="subtitle">Not rostered for {jobType} work today.</ThemedText>
+          )}
         </SafeAreaView>
       </ThemedView>
     );

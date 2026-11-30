@@ -5,15 +5,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { useAuth } from "@/lib/auth-context";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, localISODate } from "@/lib/format";
 import { getMyPay, type PayItem } from "@/lib/staff-api";
 import { useTheme } from "@/hooks/use-theme";
 
 type Period = "day" | "week" | "month";
 
-function toISODate(d: Date) {
-  return d.toISOString().slice(0, 10);
-}
+const toISODate = localISODate;
 
 function getRange(period: Period, anchor: Date): { start: Date; end: Date } {
   if (period === "day") {

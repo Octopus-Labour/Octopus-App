@@ -8,6 +8,7 @@ import {
 } from "react";
 import { secureStorage } from "./secure-storage";
 import { supabase } from "./supabase";
+import { SESSION_EXPIRED_MESSAGE, setSessionExpiredHandler } from "./staff-api";
 
 const STORAGE_KEY = "staff_profile";
 
@@ -32,10 +33,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    secureStorage.getItem(STORAGE_KEY).then((raw) => {
-      if (raw) setStaff(JSON.parse(raw));
+    async function restore() {
+      const raw = await secureStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const saved: StaffProfile = JSON.parse(raw);
+        // Check the saved session is still alive before showing the app.
+        // Only an explicit "expired" answer signs out, so being offline
+        // doesn't kick anyone back to the PIN screen.
+        const { error } = await supabase.rpc("get_my_shift_today", {
+          p_token: saved.sessionToken,
+          p_shift_type: "hourly",
+        });
+        if (error?.message.includes(SESSION_EXPIRED_MESSAGE)) {
+          await secureStorage.deleteItem(STORAGE_KEY);
+        } else {
+          setStaff(saved);
+        }
+      }
       setLoading(false);
+    }
+    restore();
+  }, []);
+
+  // Any staff RPC that finds the session expired mid-use signs out.
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      secureStorage.deleteItem(STORAGE_KEY);
+      setStaff(null);
     });
+    return () => setSessionExpiredHandler(null);
   }, []);
 
   const value = useMemo<AuthContextValue>(

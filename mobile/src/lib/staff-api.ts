@@ -6,9 +6,24 @@ import { supabase } from "./supabase";
 // argument — staff have no Supabase Auth session, so this token is the
 // only credential these RPCs check.
 
+// Session tokens expire 12 hours after the PIN is entered (staff_sessions,
+// 0002). Every staff RPC raises this message for an expired token; when that
+// happens the auth context signs the user out so they land on the PIN screen
+// instead of staring at empty screens.
+export const SESSION_EXPIRED_MESSAGE = "Invalid or expired session";
+
+let onSessionExpired: (() => void) | null = null;
+
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  onSessionExpired = handler;
+}
+
 async function call<T>(fn: string, args: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.rpc(fn, args);
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.message.includes(SESSION_EXPIRED_MESSAGE)) onSessionExpired?.();
+    throw new Error(error.message);
+  }
   return data as T;
 }
 
