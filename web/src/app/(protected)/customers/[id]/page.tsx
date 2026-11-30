@@ -9,6 +9,10 @@ interface CustomerRow {
   name: string;
   address: { street?: string; suburb?: string; state?: string; postcode?: string } | null;
   operating_hours: string | null;
+  accounts_email: string | null;
+  abn: string | null;
+  dc_manager_phone: string | null;
+  dc_manager_email: string | null;
 }
 
 interface RateCardRow {
@@ -25,10 +29,10 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
   const { id } = await params;
   const supabase = await createSupabaseServerClient();
 
-  const [{ data: customer }, { data: rateCards }] = await Promise.all([
+  const [{ data: customer, error: customerError }, { data: rateCards }] = await Promise.all([
     supabase
       .from("customers")
-      .select("id, name, address, operating_hours")
+      .select("id, name, address, operating_hours, accounts_email, abn, dc_manager_phone, dc_manager_email")
       .eq("id", id)
       .single<CustomerRow>(),
     supabase
@@ -38,6 +42,9 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
       .returns<RateCardRow[]>(),
   ]);
 
+  // .single() also errors when no row matches (PGRST116) -> 404; anything else
+  // (e.g. migration 0011 not run yet) should surface rather than look like a 404.
+  if (customerError && customerError.code !== "PGRST116") throw new Error(customerError.message);
   if (!customer) notFound();
 
   return (
@@ -47,6 +54,12 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
         name={customer.name}
         address={customer.address}
         operatingHours={customer.operating_hours}
+        contacts={{
+          accountsEmail: customer.accounts_email,
+          abn: customer.abn,
+          dcManagerPhone: customer.dc_manager_phone,
+          dcManagerEmail: customer.dc_manager_email,
+        }}
       />
 
       <table className="text-sm w-full">

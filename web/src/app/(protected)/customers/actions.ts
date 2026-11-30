@@ -19,6 +19,12 @@ export async function addCustomer(formData: FormData) {
         postcode: String(formData.get("postcode") || ""),
       },
       operating_hours: String(formData.get("operating_hours") || "") || null,
+      ...contactFields({
+        accountsEmail: String(formData.get("accounts_email") || ""),
+        abn: String(formData.get("abn") || ""),
+        dcManagerPhone: String(formData.get("dc_manager_phone") || ""),
+        dcManagerEmail: String(formData.get("dc_manager_email") || ""),
+      }),
     })
     .select("id")
     .single();
@@ -44,17 +50,43 @@ export async function addCustomer(formData: FormData) {
   redirect("/customers");
 }
 
+export interface CustomerContacts {
+  accountsEmail: string;
+  abn: string;
+  dcManagerPhone: string;
+  dcManagerEmail: string;
+}
+
+// Blank fields are stored as null. ABN is stored as digits only so it
+// matches however it was typed ("12 345 678 901" or "12345678901").
+function contactFields(c: CustomerContacts) {
+  const blank = (v: string) => v.trim() || null;
+  return {
+    accounts_email: blank(c.accountsEmail),
+    abn: blank(c.abn.replace(/\s/g, "")),
+    dc_manager_phone: blank(c.dcManagerPhone),
+    dc_manager_email: blank(c.dcManagerEmail),
+  };
+}
+
 export async function updateCustomer(
   id: string,
-  name: string,
-  address: { street: string; suburb: string; state: string; postcode: string },
-  operatingHours: string | null
+  details: {
+    name: string;
+    address: { street: string; suburb: string; state: string; postcode: string };
+    operatingHours: string | null;
+  } & CustomerContacts
 ) {
   const supabase = await createSupabaseServerClient();
 
   const { error } = await supabase
     .from("customers")
-    .update({ name, address, operating_hours: operatingHours })
+    .update({
+      name: details.name,
+      address: details.address,
+      operating_hours: details.operatingHours,
+      ...contactFields(details),
+    })
     .eq("id", id);
 
   if (error) throw new Error(error.message);

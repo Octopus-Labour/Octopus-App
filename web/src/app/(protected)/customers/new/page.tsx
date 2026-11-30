@@ -39,6 +39,34 @@ export default function NewCustomerPage() {
           placeholder="Operating hours (e.g. 7am-5pm)"
           className="border border-border rounded px-2 py-1 bg-panel"
         />
+
+        <h2 className="text-sm font-medium mt-3">Billing &amp; contacts</h2>
+        <input
+          name="abn"
+          placeholder="Company ABN"
+          inputMode="numeric"
+          pattern="\s*(\d\s*){11}"
+          title="11 digits"
+          className="border border-border rounded px-2 py-1 bg-panel"
+        />
+        <input
+          name="accounts_email"
+          type="email"
+          placeholder="Accounts email"
+          className="border border-border rounded px-2 py-1 bg-panel"
+        />
+        <input
+          name="dc_manager_phone"
+          type="tel"
+          placeholder="DC Manager phone"
+          className="border border-border rounded px-2 py-1 bg-panel"
+        />
+        <input
+          name="dc_manager_email"
+          type="email"
+          placeholder="DC Manager email"
+          className="border border-border rounded px-2 py-1 bg-panel"
+        />
         <button type="submit" className="bg-foreground text-bg rounded px-3 py-1.5 mt-2 self-start">
           Add customer
         </button>
