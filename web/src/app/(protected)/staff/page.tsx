@@ -31,8 +31,10 @@ function missingSections(row: ComplianceRow | undefined) {
   return missing;
 }
 
-export default async function StaffPage() {
+export default async function StaffPage({ searchParams }: { searchParams: Promise<{ pins?: string }> }) {
   const { profile: viewer } = await verifySession();
+  const isAdmin = viewer.role === "admin" || viewer.role === "superadmin";
+  const showPins = isAdmin && (await searchParams).pins === "show";
   const supabase = await createSupabaseServerClient();
   const { data: staff } = await supabase
     .from("profiles")
@@ -57,8 +59,21 @@ export default async function StaffPage() {
     complianceByStaffId = new Map((compliance ?? []).map((c) => [c.profile_id, c]));
   }
 
+  // PINs are only fetched when an admin clicks "Show PINs", so they aren't
+  // in the page (or the audit log) on every visit. Admin-only RPC (0012).
+  let pinByStaffId: Map<string, string> | null = null;
+  if (showPins) {
+    const { data: pins, error } = await supabase
+      .rpc("admin_get_staff_pins", { p_profile_id: null });
+    if (error) throw new Error(error.message);
+    const rows = (pins ?? []) as { profile_id: string; pin: string }[];
+    pinByStaffId = new Map(rows.map((p) => [p.profile_id, p.pin]));
+  }
+
+  const columnCount = 4 + (viewer.role !== "operations" ? 1 : 0) + (isAdmin ? 1 : 0);
+
   return (
-    <div className="flex flex-col gap-8 max-w-2xl">
+    <div className="flex flex-col gap-8 max-w-3xl">
       <h1 className="text-lg font-semibold">Staff</h1>
 
       <Link
@@ -75,6 +90,14 @@ export default async function StaffPage() {
             <th className="font-normal pr-4">Position</th>
             <th className="font-normal pr-4">Status</th>
             {viewer.role !== "operations" && <th className="font-normal pr-4">Compliance</th>}
+            {isAdmin && (
+              <th className="font-normal pr-4">
+                PIN{" "}
+                <Link href={showPins ? "/staff" : "/staff?pins=show"} className="text-xs text-text-secondary ml-1">
+                  {showPins ? "Hide" : "Show PINs"}
+                </Link>
+              </th>
+            )}
             <th />
           </tr>
         </thead>
@@ -98,6 +121,19 @@ export default async function StaffPage() {
                   </Link>
                 </td>
               )}
+              {isAdmin && (
+                <td className="py-2 pr-4">
+                  {!pinByStaffId ? (
+                    <span className="font-mono tracking-widest text-text-muted">••••</span>
+                  ) : pinByStaffId.has(s.id) ? (
+                    <span className="font-mono tracking-widest">{pinByStaffId.get(s.id)}</span>
+                  ) : (
+                    <Link href={`/staff/${s.id}`} className="text-xs text-text-muted" title="Set before PINs could be viewed. Set a new one on their page.">
+                      Not on file
+                    </Link>
+                  )}
+                </td>
+              )}
               <td className="py-2">
                 <form action={setStaffActive.bind(null, s.id, !s.active)}>
                   <button type="submit" className="text-xs text-text-secondary">
@@ -109,7 +145,7 @@ export default async function StaffPage() {
           ))}
           {(staff ?? []).length === 0 && (
             <tr>
-              <td colSpan={viewer.role !== "operations" ? 5 : 4} className="py-2 text-text-secondary">
+              <td colSpan={columnCount} className="py-2 text-text-secondary">
                 No staff yet.
               </td>
             </tr>

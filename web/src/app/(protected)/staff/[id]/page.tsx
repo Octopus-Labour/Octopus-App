@@ -6,6 +6,7 @@ import { saveStaffCompliance } from "../actions";
 import { VisaSection } from "./VisaSection";
 import { TaxSuperSection } from "./TaxSuperSection";
 import { DocumentField } from "./DocumentField";
+import { PinSection } from "./PinSection";
 
 interface StaffProfile {
   id: string;
@@ -98,6 +99,12 @@ export default async function StaffCompliancePage({ params }: { params: Promise<
     superMemberNumber = superRes.data ?? "";
   }
 
+  // Admin-only RPC (0012); each call is written to audit_log.
+  const { data: pinRows, error: pinError } = await supabase
+    .rpc("admin_get_staff_pins", { p_profile_id: id });
+  if (pinError) throw new Error(pinError.message);
+  const currentPin = ((pinRows ?? []) as { profile_id: string; pin: string }[])[0]?.pin ?? null;
+
   async function signedUrlFor(path: string | null | undefined) {
     if (!path) return null;
     const { data } = await supabase.storage.from("staff-documents").createSignedUrl(path, 3600);
@@ -123,6 +130,8 @@ export default async function StaffCompliancePage({ params }: { params: Promise<
         <h1 className="text-lg font-semibold">{staff.full_name}</h1>
         <p className="text-sm text-text-secondary">{staff.position ?? "—"}</p>
       </div>
+
+      <PinSection profileId={id} currentPin={currentPin} />
 
       <form action={saveStaffCompliance.bind(null, id)} className="flex flex-col gap-8">
         <section className="flex flex-col gap-3 border border-border rounded p-4">

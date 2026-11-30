@@ -4,7 +4,11 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
-export async function addStaff(formData: FormData) {
+export type FormState = { error: string | null; ok?: boolean };
+
+// Used with useActionState so a rejected PIN (duplicate, wrong format)
+// shows next to the form instead of crashing to an error page.
+export async function addStaff(_prev: FormState, formData: FormData): Promise<FormState> {
   const supabase = await createSupabaseServerClient();
 
   const { error } = await supabase.rpc("admin_create_staff", {
@@ -13,9 +17,22 @@ export async function addStaff(formData: FormData) {
     p_pin: String(formData.get("pin") || ""),
   });
 
-  if (error) throw new Error(error.message);
+  if (error) return { error: error.message };
   revalidatePath("/staff");
   redirect("/staff");
+}
+
+// Admin/superadmin only — enforced inside admin_set_staff_pin (0012).
+export async function setStaffPin(profileId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.rpc("admin_set_staff_pin", {
+    p_profile_id: profileId,
+    p_pin: String(formData.get("pin") || ""),
+  });
+  if (error) return { error: error.message };
+  revalidatePath("/staff");
+  revalidatePath(`/staff/${profileId}`);
+  return { error: null, ok: true };
 }
 
 export async function setStaffActive(id: string, active: boolean) {
