@@ -66,6 +66,25 @@ export async function removeContainerJob(id: string) {
   revalidatePath("/roster");
 }
 
+// Change a shift's start time. Only while it's a draft — once confirmed
+// (locked) it has to be unlocked first. Enforced here as well as in the UI.
+export async function updateShiftStartTime(id: string, startTime: string): Promise<{ error: string | null }> {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) return { error: "Enter a valid start time." };
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("shifts")
+    .update({ start_time: startTime })
+    .eq("id", id)
+    .eq("status", "draft")
+    .select("id");
+
+  if (error) return { error: error.message };
+  if (!data || data.length === 0) return { error: "This shift is confirmed. Unlock it to change the start time." };
+  revalidatePath("/roster");
+  return { error: null };
+}
+
 export async function setShiftStatus(id: string, status: "draft" | "confirmed") {
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.from("shifts").update({ status }).eq("id", id);

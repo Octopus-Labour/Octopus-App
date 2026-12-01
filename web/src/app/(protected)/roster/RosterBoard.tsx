@@ -10,6 +10,7 @@ import {
   removeShift,
   setShiftStatus,
   unassignStaff,
+  updateShiftStartTime,
 } from "./actions";
 
 interface CustomerRow {
@@ -133,6 +134,23 @@ export function RosterBoard({
     const shift = shiftById.get(shiftId);
     const customer = shift ? customerById.get(shift.customer_id) : null;
     return `${customer?.name ?? "?"} · ${role}`;
+  }
+
+  // Moving a shift's start time mustn't put anyone on it onto two shifts
+  // starting at the same time (same rule as findConflict below).
+  function startTimeConflict(shiftId: string, newStart: string): string | null {
+    for (const a of assignments) {
+      if (a.shift_id !== shiftId) continue;
+      for (const other of assignmentsByStaff.get(a.staff_id) ?? []) {
+        if (other.shift_id === shiftId) continue;
+        const otherShift = shiftById.get(other.shift_id);
+        if (otherShift && otherShift.start_time.slice(0, 5) === newStart) {
+          const name = staffById.get(a.staff_id)?.full_name ?? "Someone";
+          return `${name} is already on ${zoneLabel(`${other.shift_id}::${other.role}`)} at ${newStart}.`;
+        }
+      }
+    }
+    return null;
   }
 
   function isConfirmedZone(zoneKey: string): boolean {
@@ -275,6 +293,7 @@ export function RosterBoard({
                     tryAssign={tryAssign}
                     jobsByShift={jobsByShift}
                     containerRateCards={containerRateCardsByCustomer.get(customer.id) ?? []}
+                    startTimeConflict={startTimeConflict}
                   />
                 ))}
               </div>
@@ -379,6 +398,7 @@ function CustomerColumn({
   tryAssign,
   jobsByShift,
   containerRateCards,
+  startTimeConflict,
 }: {
   customer: CustomerRow;
   shifts: ShiftRow[];
@@ -392,6 +412,7 @@ function CustomerColumn({
   tryAssign: (staffId: string, target: string, from: string | null, assignmentId: string | null) => void;
   jobsByShift: Map<string, JobRow[]>;
   containerRateCards: ContainerRateCardRow[];
+  startTimeConflict: (shiftId: string, newStart: string) => string | null;
 }) {
   return (
     <div className="border border-border rounded p-3 flex flex-col gap-3">
@@ -411,6 +432,7 @@ function CustomerColumn({
           tryAssign={tryAssign}
           jobs={jobsByShift.get(shift.id) ?? []}
           containerRateCards={containerRateCards}
+          startTimeConflict={startTimeConflict}
         />
       ))}
     </div>
@@ -429,6 +451,7 @@ function ShiftBlock({
   tryAssign,
   jobs,
   containerRateCards,
+  startTimeConflict,
 }: {
   shift: ShiftRow;
   assignmentsByZone: Map<string, AssignmentRow[]>;
@@ -441,8 +464,41 @@ function ShiftBlock({
   tryAssign: (staffId: string, target: string, from: string | null, assignmentId: string | null) => void;
   jobs: JobRow[];
   containerRateCards: ContainerRateCardRow[];
+  startTimeConflict: (shiftId: string, newStart: string) => string | null;
 }) {
   const locked = shift.status === "confirmed";
+  const currentStart = shift.start_time.slice(0, 5);
+  const [editingStart, setEditingStart] = useState(false);
+  const [startValue, setStartValue] = useState(currentStart);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [savingStart, setSavingStart] = useState(false);
+
+  async function saveStart() {
+    if (startValue === currentStart) {
+      setEditingStart(false);
+      return;
+    }
+    const conflict = startTimeConflict(shift.id, startValue);
+    if (conflict) {
+      setStartError(conflict);
+      return;
+    }
+    setSavingStart(true);
+    const result = await updateShiftStartTime(shift.id, startValue);
+    setSavingStart(false);
+    if (result.error) {
+      setStartError(result.error);
+      return;
+    }
+    setStartError(null);
+    setEditingStart(false);
+  }
+
+  function cancelStart() {
+    setStartValue(currentStart);
+    setStartError(null);
+    setEditingStart(false);
+  }
   const roles = availableRoles(shift.shift_type);
   const required = requiredRole(shift.shift_type);
   const hasRequired = !required || (assignmentsByZone.get(`${shift.id}::${required}`)?.length ?? 0) > 0;
@@ -450,9 +506,43 @@ function ShiftBlock({
   return (
     <div className={`border rounded p-2 flex flex-col gap-2 ${locked ? "border-border opacity-90" : "border-border"}`}>
       <div className="flex items-center justify-between text-sm">
-        <span>
-          {shift.shift_type} · {shift.start_time} ·{" "}
-          <span className={locked ? "text-success-text" : "text-warning-text"}>{shift.status}</span>
+        <span className="flex items-center gap-1 flex-wrap">
+          {shift.shift_type} ·{" "}
+          {editingStart && !locked ? (
+            <>
+              <input
+                type="time"
+                value={startValue}
+                onChange={(e) => setStartValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveStart();
+                  if (e.key === "Escape") cancelStart();
+                }}
+                autoFocus
+                className="border border-border rounded px-1 bg-panel text-sm"
+              />
+              <button onClick={saveStart} disabled={savingStart || !startValue} className="text-xs">
+                {savingStart ? "Saving…" : "Save"}
+              </button>
+              <button onClick={cancelStart} className="text-xs text-text-secondary">
+                Cancel
+              </button>
+            </>
+          ) : locked ? (
+            <span title="Unlock the shift to change its start time">{currentStart}</span>
+          ) : (
+            <button
+              onClick={() => {
+                setStartValue(currentStart);
+                setEditingStart(true);
+              }}
+              title="Change start time"
+              className="underline decoration-dotted underline-offset-2"
+            >
+              {currentStart}
+            </button>
+          )}{" "}
+          · <span className={locked ? "text-success-text" : "text-warning-text"}>{shift.status}</span>
         </span>
         <div className="flex gap-2">
           <button
@@ -470,6 +560,8 @@ function ShiftBlock({
           )}
         </div>
       </div>
+
+      {startError && <p className="text-xs text-danger-text">{startError}</p>}
 
       {shift.shift_type === "container" && (
         <ContainerJobsSection shiftId={shift.id} jobs={jobs} containerRateCards={containerRateCards} locked={locked} />
