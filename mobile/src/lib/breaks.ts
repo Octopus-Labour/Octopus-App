@@ -11,6 +11,17 @@ import type { BreakRow } from "./staff-api";
 // applied before every break, including the extra ones (assumption).
 // These rules only shape the buttons on the phone; the database still
 // accepts a break at any time.
+// Pay doesn't depend on breaks taken: a flat 30 min meal break is deducted
+// from every shift and all other break time is paid (paid_hours(), 0014).
+
+// Shift limits (must match 0014/0015 in supabase/migrations):
+// paid hours = sign-on to sign-off minus a flat 30 min meal break, capped at
+// 7.5 h per shift. Overtime is rostered as a separate shift.
+export const MEAL_BREAK_MS = 30 * 60_000;
+export const MAX_PAID_MS = 7.5 * 60 * 60_000;
+export const SHIFT_LIMIT_SPAN_MS = MAX_PAID_MS + MEAL_BREAK_MS; // 8 h after sign-on
+// How long after "Sign off" it can still be undone (undo_sign_off, 0015).
+export const UNDO_SIGN_OFF_MS = 15 * 60_000;
 
 export type BreakKind = "first" | "second" | "extra";
 

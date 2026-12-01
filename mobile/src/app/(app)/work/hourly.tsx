@@ -15,6 +15,7 @@ import {
   signOff,
   signOn,
   startBreak,
+  undoSignOff,
   type PayItem,
   type ShiftToday,
   type SignOnStatus,
@@ -23,10 +24,17 @@ import { useTheme } from "@/hooks/use-theme";
 import {
   breakLabel,
   computeBreakState,
+  SHIFT_LIMIT_SPAN_MS,
   startLabel,
+  UNDO_SIGN_OFF_MS,
   type BreakKind,
 } from "@/lib/breaks";
-import { cancelBreakReminders, scheduleBreakReminders } from "@/lib/notifications";
+import {
+  cancelBreakReminders,
+  cancelShiftLimitReminder,
+  scheduleBreakReminders,
+  scheduleShiftLimitReminder,
+} from "@/lib/notifications";
 
 // 75000 -> "1:15"
 function formatMinSec(ms: number) {
@@ -59,6 +67,11 @@ export default function HourlyWorkScreen() {
     if (s) {
       const st = await getSignOnStatus(staff.sessionToken, s.shift_id);
       setStatus(st);
+      // Keep the 7.5 h reminder in place for a shift that's under way (e.g.
+      // after an app restart). Never prompts for permission from here.
+      if (st && !st.sign_off_time) {
+        scheduleShiftLimitReminder(new Date(st.sign_on_time), false).catch(() => {});
+      }
     }
   }, [staff]);
 
@@ -76,6 +89,14 @@ export default function HourlyWorkScreen() {
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // When the 15 min undo window closes, reload: if there's an overtime shift
+  // later today, it takes over the screen.
+  const undoUntilMs = status?.sign_off_time ? Date.parse(status.sign_off_time) + UNDO_SIGN_OFF_MS : null;
+  const undoExpired = undoUntilMs !== null && now.getTime() >= undoUntilMs;
+  useEffect(() => {
+    if (undoExpired) refresh().catch(() => {});
+  }, [undoExpired, refresh]);
 
   // Returns true if the action succeeded.
   async function withBusy(action: () => Promise<unknown>): Promise<boolean> {
@@ -111,12 +132,33 @@ export default function HourlyWorkScreen() {
     if (ok) cancelBreakReminders().catch(() => {});
   }
 
+  async function handleSignOn() {
+    if (!staff || !shift) return;
+    const signedOnAt = new Date();
+    const ok = await withBusy(() => signOn(staff.sessionToken, shift.shift_id));
+    if (ok) scheduleShiftLimitReminder(signedOnAt, true).catch(() => {});
+  }
+
   async function handleSignOff() {
     if (!staff || !shift) return;
-    await withBusy(() => signOff(staff.sessionToken, shift.shift_id));
-    const today = localISODate();
-    const rows = await getMyPay(staff.sessionToken, today, today);
-    setPayToday(rows.find((r) => r.label === "Hourly") ?? null);
+    const ok = await withBusy(() => signOff(staff.sessionToken, shift.shift_id));
+    if (!ok) return;
+    cancelShiftLimitReminder().catch(() => {});
+    try {
+      const today = localISODate();
+      const rows = await getMyPay(staff.sessionToken, today, today);
+      setPayToday(rows.find((r) => r.label === "Hourly") ?? null);
+    } catch {
+      // pay summary is a nice-to-have; sign-off itself succeeded
+    }
+  }
+
+  async function handleUndoSignOff() {
+    if (!staff || !shift || !status) return;
+    const ok = await withBusy(() => undoSignOff(staff.sessionToken, shift.shift_id));
+    if (!ok) return;
+    setPayToday(null);
+    scheduleShiftLimitReminder(new Date(status.sign_on_time), false).catch(() => {});
   }
 
   if (loading) return null;
@@ -138,6 +180,9 @@ export default function HourlyWorkScreen() {
   const openBreak = status?.breaks.find((b) => !b.end_time) ?? null;
   const signedOff = !!status?.sign_off_time;
   const breakState = status ? computeBreakState(status.breaks, now) : null;
+  const canUndo = signedOff && undoUntilMs !== null && !undoExpired;
+  const limitReached =
+    !!status && !signedOff && now.getTime() - Date.parse(status.sign_on_time) >= SHIFT_LIMIT_SPAN_MS;
 
   let elapsedMs = 0;
   if (status) {
@@ -162,7 +207,7 @@ export default function HourlyWorkScreen() {
           <TouchableOpacity
             style={[styles.button, { backgroundColor: theme.textPrimary }]}
             disabled={busy}
-            onPress={() => staff && withBusy(() => signOn(staff.sessionToken, shift.shift_id))}
+            onPress={handleSignOn}
           >
             <ThemedText style={{ color: theme.bg, fontWeight: "600" }}>Sign on</ThemedText>
           </TouchableOpacity>
@@ -244,8 +289,30 @@ export default function HourlyWorkScreen() {
               </>
             )}
 
+            {limitReached && (
+              <ThemedText themeColor="dangerText" style={styles.centered}>
+                You&apos;ve reached 7.5 paid hours, the most a shift pays. Please sign off. Any overtime
+                is paid on a separate shift.
+              </ThemedText>
+            )}
+
             {signedOff && payToday && (
               <ThemedText type="subtitle">Pay: {formatMoney(payToday.amount)}</ThemedText>
+            )}
+
+            {canUndo && undoUntilMs !== null && (
+              <>
+                <TouchableOpacity
+                  style={[styles.button, { borderColor: theme.border, borderWidth: 1 }]}
+                  disabled={busy}
+                  onPress={handleUndoSignOff}
+                >
+                  <ThemedText>Undo sign off</ThemedText>
+                </TouchableOpacity>
+                <ThemedText type="small" themeColor="textMuted" style={styles.centered}>
+                  Signed off by mistake? You can undo until {formatClock(new Date(undoUntilMs))}.
+                </ThemedText>
+              </>
             )}
           </>
         )}
@@ -260,6 +327,7 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   safeArea: { flex: 1, padding: 24, gap: 16, alignItems: "center", justifyContent: "center" },
   timer: { fontSize: 48 },
+  centered: { textAlign: "center" },
   breakCard: { width: "100%", borderWidth: 1, borderRadius: 8, padding: 16, gap: 8, alignItems: "center" },
   button: {
     borderRadius: 8,

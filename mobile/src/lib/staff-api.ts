@@ -82,6 +82,11 @@ export function signOff(token: string, shiftId: string) {
   return call<void>("sign_off", { p_token: token, p_shift_id: shiftId });
 }
 
+// Reopens the shift if it was signed off less than 15 minutes ago (0015).
+export function undoSignOff(token: string, shiftId: string) {
+  return call<void>("undo_sign_off", { p_token: token, p_shift_id: shiftId });
+}
+
 export interface JobCrewMember {
   staff_id: string;
   full_name: string;

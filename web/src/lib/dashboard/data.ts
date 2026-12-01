@@ -59,14 +59,13 @@ interface SignOnRow {
   sign_on_time: string;
   sign_off_time: string | null;
   shifts: ShiftRef;
-  breaks: { start_time: string; end_time: string | null }[];
 }
 
 function fetchSignOns(sb: Supabase, start: string, end: string) {
   return fetchAllRows<SignOnRow>((from, to) =>
     sb
       .from("sign_ons")
-      .select("id, shift_id, staff_id, sign_on_time, sign_off_time, shifts!inner(date, start_time, customer_id), breaks(start_time, end_time)")
+      .select("id, shift_id, staff_id, sign_on_time, sign_off_time, shifts!inner(date, start_time, customer_id)")
       .gte("shifts.date", start)
       .lte("shifts.date", end)
       .order("id")
@@ -120,15 +119,17 @@ function fetchJobs(sb: Supabase, start: string, end: string) {
   );
 }
 
-/** Worked hours for one sign-on: sign-off minus sign-on minus breaks. 0 if still signed on. */
+// Flat unpaid meal break deducted from every shift, whether or not it was
+// taken (other breaks are paid), and paid hours capped at 7.5 per shift —
+// overtime is a separate shift. Must match paid_hours() in 0015.
+const MEAL_BREAK_MS = 30 * 60_000;
+const MAX_PAID_HOURS = 7.5;
+
+/** Paid hours for one sign-on: (sign-off − sign-on − 30 min), capped at 7.5. 0 if still signed on. */
 function workedHours(s: SignOnRow): number {
   if (!s.sign_off_time) return 0;
-  const off = Date.parse(s.sign_off_time);
-  const breakMs = s.breaks.reduce((sum, b) => {
-    const bEnd = b.end_time ? Date.parse(b.end_time) : off;
-    return sum + Math.max(0, bEnd - Date.parse(b.start_time));
-  }, 0);
-  return Math.max(0, off - Date.parse(s.sign_on_time) - breakMs) / 3_600_000;
+  const hours = Math.max(0, Date.parse(s.sign_off_time) - Date.parse(s.sign_on_time) - MEAL_BREAK_MS) / 3_600_000;
+  return Math.min(MAX_PAID_HOURS, hours);
 }
 
 function sumBy<T>(rows: T[], key: (r: T) => string, value: (r: T) => number) {
