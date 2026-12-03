@@ -1,14 +1,20 @@
 {
   "expo": {
     "name": "Octopus Labour",
-    "slug": "mobile",
+    "slug": "octopus-labour",
+    "description": "Octopus Labour staff app: sign on, log work, view pay, request leave and report safety issues.",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "mobile",
+    "scheme": "octopuslabour",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/images/ios-icon.png"
+      "icon": "./assets/images/ios-icon.png",
+      "bundleIdentifier": "au.com.octopusls.workforce",
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -16,7 +22,8 @@
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "au.com.octopusls.workforce"
     },
     "web": {
       "output": "static",
