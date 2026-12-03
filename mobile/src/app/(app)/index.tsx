@@ -15,7 +15,6 @@ export default function HomeScreen() {
       <SafeAreaView style={styles.safeArea}>
         <BrandLogo size={56} />
         <ThemedText type="title">Hi, {staff?.fullName}</ThemedText>
-        <ThemedText type="small">Sign-on and work logging coming soon.</ThemedText>
         <ThemeToggle />
         <TouchableOpacity onPress={signOut}>
           <ThemedText type="link">Sign out</ThemedText>

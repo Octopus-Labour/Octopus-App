@@ -25,7 +25,10 @@ export default function LoginScreen() {
     setError(null);
     const result = await signInWithPin(pin);
     setSubmitting(false);
-    if (result.error) setError(result.error);
+    if (result.error) {
+      setError(result.error);
+      setPin("");
+    }
   }
 
   return (

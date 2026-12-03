@@ -128,7 +128,7 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
                   ) : pinByStaffId.has(s.id) ? (
                     <span className="font-mono tracking-widest">{pinByStaffId.get(s.id)}</span>
                   ) : (
-                    <Link href={`/staff/${s.id}`} className="text-xs text-text-muted" title="Set before PINs could be viewed. Set a new one on their page.">
+                    <Link href={`/staff/${s.id}`} className="text-xs text-text-muted" title="No PIN set, or set before PINs could be viewed. Set one on their page.">
                       Not on file
                     </Link>
                   )}

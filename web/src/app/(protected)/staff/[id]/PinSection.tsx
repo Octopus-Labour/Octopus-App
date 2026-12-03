@@ -24,7 +24,8 @@ export function PinSection({ profileId, currentPin }: { profileId: string; curre
           </>
         ) : (
           <span className="text-text-muted">
-            Not on file. It was set before PINs could be viewed. Set a new one below to see it here.
+            None to show. Either no PIN is set (they can&apos;t sign in to the mobile app), or it was set
+            before PINs could be viewed. Set a new one below.
           </span>
         )}
       </div>

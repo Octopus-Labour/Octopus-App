@@ -11,6 +11,21 @@ import { supabase } from "./supabase";
 import { SESSION_EXPIRED_MESSAGE, setSessionExpiredHandler } from "./staff-api";
 
 const STORAGE_KEY = "staff_profile";
+const DEVICE_ID_KEY = "device_id";
+
+// Random id for this phone, kept in secure storage. Sent with PIN sign-ins
+// so 5 wrong PINs lock this phone for 10 minutes (0017). Not a secret, just
+// a stable label for the lockout counter.
+async function getDeviceId(): Promise<string> {
+  const existing = await secureStorage.getItem(DEVICE_ID_KEY);
+  if (existing) return existing;
+  const id = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+  await secureStorage.setItem(DEVICE_ID_KEY, id);
+  return id;
+}
 
 export interface StaffProfile {
   id: string;
@@ -69,11 +84,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       staff,
       loading,
       async signInWithPin(pin: string) {
-        const { data, error } = await supabase.rpc("verify_staff_pin", { pin });
+        const { data, error } = await supabase.rpc("verify_staff_pin", {
+          pin,
+          p_device_id: await getDeviceId(),
+        });
         const row = data?.[0];
 
-        if (error || !row) {
-          return { error: "Invalid PIN." };
+        if (error) {
+          return { error: "Couldn't sign in. Check your connection and try again." };
+        }
+        // Wrong PIN or locked out: the server says why (attempts left / wait).
+        if (!row?.id) {
+          return { error: row?.message ?? "Incorrect PIN." };
         }
 
         const profile: StaffProfile = {
