@@ -14,12 +14,9 @@ import type { BreakRow } from "./staff-api";
 // Pay doesn't depend on breaks taken: a flat 30 min meal break is deducted
 // from every shift and all other break time is paid (paid_hours(), 0014).
 
-// Shift limits (must match 0014/0015 in supabase/migrations):
-// paid hours = sign-on to sign-off minus a flat 30 min meal break, capped at
-// 7.5 h per shift. Overtime is rostered as a separate shift.
-export const MEAL_BREAK_MS = 30 * 60_000;
-export const MAX_PAID_MS = 7.5 * 60 * 60_000;
-export const SHIFT_LIMIT_SPAN_MS = MAX_PAID_MS + MEAL_BREAK_MS; // 8 h after sign-on
+// Shift limit: paid hours are capped at 7.5 per shift and the flat 30 min
+// meal break comes off the first hourly shift of the day (0018). The exact
+// moment the limit is reached comes from the server (get_shift_limit).
 // How long after "Sign off" it can still be undone (undo_sign_off, 0015).
 export const UNDO_SIGN_OFF_MS = 15 * 60_000;
 
@@ -66,19 +63,20 @@ export type BreakState =
     }
   | { mode: "ready"; nextKind: BreakKind };
 
-export function computeBreakState(breaks: BreakRow[], now: Date): BreakState {
+// indexOffset 2 treats every break as an untimed extra one (overtime shifts).
+export function computeBreakState(breaks: BreakRow[], now: Date, indexOffset = 0): BreakState {
   const sorted = [...breaks].sort((a, b) => a.start_time.localeCompare(b.start_time));
   const nowMs = now.getTime();
 
   const openIndex = sorted.findIndex((b) => !b.end_time);
   if (openIndex !== -1) {
-    const kind = breakKindFor(openIndex);
+    const kind = breakKindFor(openIndex + indexOffset);
     const elapsedMs = nowMs - new Date(sorted[openIndex].start_time).getTime();
     const remainingMs = kind === "extra" ? null : TIMED_BREAKS[kind].minutes * MINUTE - elapsedMs;
     return { mode: "onBreak", kind, elapsedMs, remainingMs };
   }
 
-  const nextKind = breakKindFor(sorted.length);
+  const nextKind = breakKindFor(sorted.length + indexOffset);
   const last = sorted[sorted.length - 1];
   if (!last?.end_time) return { mode: "ready", nextKind };
 
@@ -91,7 +89,7 @@ export function computeBreakState(breaks: BreakRow[], now: Date): BreakState {
     justEnded:
       sinceEnd < ENDED_BUTTON_VISIBLE_MS
         ? {
-            kind: breakKindFor(sorted.length - 1),
+            kind: breakKindFor(sorted.length - 1 + indexOffset),
             durationMs: endedMs - new Date(last.start_time).getTime(),
           }
         : null,

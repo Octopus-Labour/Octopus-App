@@ -1,6 +1,6 @@
 import * as Notifications from "expo-notifications";
 
-import { SHIFT_LIMIT_SPAN_MS, TIMED_BREAKS, type BreakKind } from "./breaks";
+import { TIMED_BREAKS, type BreakKind } from "./breaks";
 
 // Show reminders as a banner (with sound) even while the app is open —
 // staff will often have the app on screen during their break.
@@ -67,16 +67,17 @@ export function cancelBreakReminders() {
   return cancelWhere((id) => id.startsWith(BREAK_PREFIX));
 }
 
-// Reminder when the shift reaches 7.5 paid hours (8 h after sign-on).
-// askPermission=false is for background refreshes: schedule only if
-// notifications are already allowed, never pop a permission prompt.
-export async function scheduleShiftLimitReminder(signedOnAt: Date, askPermission: boolean) {
+// Alert when the shift reaches 7.5 paid hours (limitAt comes from the
+// server: 8 h after sign-on on the first shift of the day, 7.5 h on later
+// ones). It fires even if the app is closed. askPermission=false is for
+// background refreshes: schedule only if already allowed, never prompt.
+export async function scheduleShiftLimitReminder(limitAt: Date, askPermission: boolean) {
   if (!(await ensurePermission(askPermission))) return false;
   await scheduleAt(
     SHIFT_LIMIT_ID,
-    new Date(signedOnAt.getTime() + SHIFT_LIMIT_SPAN_MS),
-    "7.5 hours reached",
-    "You've reached the 7.5 paid hours for this shift. Please sign off. Any overtime is paid on a separate shift."
+    limitAt,
+    "7.5 hours reached: clock stopped",
+    "See your supervisor to approve overtime. They can approve it in the app on your phone."
   );
   return true;
 }

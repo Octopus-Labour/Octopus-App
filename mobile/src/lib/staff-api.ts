@@ -35,6 +35,7 @@ export interface ShiftToday {
   role: string;
   start_time: string;
   status: string;
+  is_overtime?: boolean; // 0018
 }
 
 export async function getMyShiftToday(token: string, shiftType: ShiftType) {
@@ -80,6 +81,37 @@ export function endBreak(token: string, shiftId: string) {
 
 export function signOff(token: string, shiftId: string) {
   return call<void>("sign_off", { p_token: token, p_shift_id: shiftId });
+}
+
+export interface ShiftLimit {
+  limit_at: string; // when this sign-on reaches 7.5 paid hours
+  decision: "approved" | "declined" | null;
+  decided_by: string | null;
+}
+
+export async function getShiftLimit(token: string, shiftId: string) {
+  const rows = await call<ShiftLimit[]>("get_shift_limit", { p_token: token, p_shift_id: shiftId });
+  return rows?.[0] ?? null;
+}
+
+// Supervisor's overtime decision (0018). Returns the new overtime shift's id
+// when approved, null when declined.
+export function recordOvertimeDecision(
+  token: string,
+  shiftId: string,
+  approved: boolean,
+  supervisorName: string,
+  supervisorEmail: string,
+  signatureSvg: string
+) {
+  return call<string | null>("record_overtime_decision", {
+    p_token: token,
+    p_shift_id: shiftId,
+    p_approved: approved,
+    p_supervisor_name: supervisorName,
+    p_supervisor_email: supervisorEmail,
+    p_signature_svg: signatureSvg,
+  });
 }
 
 // Reopens the shift if it was signed off less than 15 minutes ago (0015).

@@ -72,7 +72,7 @@ export default async function RosterPage({
       .returns<StaffRow[]>(),
     supabase
       .from("shifts")
-      .select("id, customer_id, start_time, shift_type, status")
+      .select("id, customer_id, start_time, shift_type, status, is_overtime")
       .eq("date", date)
       .order("start_time")
       .returns<ShiftRow[]>(),

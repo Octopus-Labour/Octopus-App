@@ -3,6 +3,7 @@ import { useFocusEffect } from "expo-router";
 import { StyleSheet, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { OvertimeApprovalModal } from "@/components/overtime-approval-modal";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { useAuth } from "@/lib/auth-context";
@@ -10,13 +11,16 @@ import { formatDuration, formatMoney, localISODate } from "@/lib/format";
 import {
   getMyPay,
   getMyShiftToday,
+  getShiftLimit,
   getSignOnStatus,
   endBreak,
   signOff,
   signOn,
+  recordOvertimeDecision,
   startBreak,
   undoSignOff,
   type PayItem,
+  type ShiftLimit,
   type ShiftToday,
   type SignOnStatus,
 } from "@/lib/staff-api";
@@ -24,7 +28,6 @@ import { useTheme } from "@/hooks/use-theme";
 import {
   breakLabel,
   computeBreakState,
-  SHIFT_LIMIT_SPAN_MS,
   startLabel,
   UNDO_SIGN_OFF_MS,
   type BreakKind,
@@ -59,6 +62,8 @@ export default function HourlyWorkScreen() {
   const [error, setError] = useState<string | null>(null);
   const [payToday, setPayToday] = useState<PayItem | null>(null);
   const [remindersBlocked, setRemindersBlocked] = useState(false);
+  const [limit, setLimit] = useState<ShiftLimit | null>(null);
+  const [overtimeClosed, setOvertimeClosed] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!staff) return;
@@ -67,10 +72,19 @@ export default function HourlyWorkScreen() {
     if (s) {
       const st = await getSignOnStatus(staff.sessionToken, s.shift_id);
       setStatus(st);
-      // Keep the 7.5 h reminder in place for a shift that's under way (e.g.
+      let lim: ShiftLimit | null = null;
+      if (st) {
+        try {
+          lim = await getShiftLimit(staff.sessionToken, s.shift_id);
+        } catch {
+          lim = null; // overtime check unavailable; the shift itself still works
+        }
+      }
+      setLimit(lim);
+      // Keep the 7.5 h alert in place for a shift that's under way (e.g.
       // after an app restart). Never prompts for permission from here.
-      if (st && !st.sign_off_time) {
-        scheduleShiftLimitReminder(new Date(st.sign_on_time), false).catch(() => {});
+      if (st && !st.sign_off_time && lim) {
+        scheduleShiftLimitReminder(new Date(lim.limit_at), false).catch(() => {});
       }
     }
   }, [staff]);
@@ -134,9 +148,14 @@ export default function HourlyWorkScreen() {
 
   async function handleSignOn() {
     if (!staff || !shift) return;
-    const signedOnAt = new Date();
     const ok = await withBusy(() => signOn(staff.sessionToken, shift.shift_id));
-    if (ok) scheduleShiftLimitReminder(signedOnAt, true).catch(() => {});
+    if (!ok) return;
+    try {
+      const lim = await getShiftLimit(staff.sessionToken, shift.shift_id);
+      if (lim) await scheduleShiftLimitReminder(new Date(lim.limit_at), true);
+    } catch {
+      // the on-screen limit still works without the notification
+    }
   }
 
   async function handleSignOff() {
@@ -158,7 +177,25 @@ export default function HourlyWorkScreen() {
     const ok = await withBusy(() => undoSignOff(staff.sessionToken, shift.shift_id));
     if (!ok) return;
     setPayToday(null);
-    scheduleShiftLimitReminder(new Date(status.sign_on_time), false).catch(() => {});
+  }
+
+  // Supervisor's decision from the overtime popup. Returns an error message,
+  // or null on success.
+  async function handleOvertimeDecision(approved: boolean, name: string, email: string, signatureSvg: string) {
+    if (!staff || !shift) return "Not signed in.";
+    setBusy(true);
+    try {
+      await recordOvertimeDecision(staff.sessionToken, shift.shift_id, approved, name, email, signatureSvg);
+      cancelShiftLimitReminder().catch(() => {});
+      cancelBreakReminders().catch(() => {});
+      setOvertimeClosed(false);
+      await refresh();
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : "Couldn't save the decision.";
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (loading) return null;
@@ -179,20 +216,27 @@ export default function HourlyWorkScreen() {
 
   const openBreak = status?.breaks.find((b) => !b.end_time) ?? null;
   const signedOff = !!status?.sign_off_time;
-  const breakState = status ? computeBreakState(status.breaks, now) : null;
+  // Overtime shifts only get plain, untimed breaks.
+  const breakState = status ? computeBreakState(status.breaks, now, shift.is_overtime ? 2 : 0) : null;
   const canUndo = signedOff && undoUntilMs !== null && !undoExpired;
-  const limitReached =
-    !!status && !signedOff && now.getTime() - Date.parse(status.sign_on_time) >= SHIFT_LIMIT_SPAN_MS;
+
+  // At 7.5 paid hours the clock stops until a supervisor decides on overtime.
+  const limitAtMs = status && !signedOff && limit ? Date.parse(limit.limit_at) : null;
+  const limitReached = limitAtMs !== null && now.getTime() >= limitAtMs;
+  const awaitingOvertime = limitReached && limit?.decision === null;
+  const overtimeDeclined = limitReached && limit?.decision === "declined";
 
   let elapsedMs = 0;
   if (status) {
-    const start = new Date(status.sign_on_time).getTime();
-    const end = status.sign_off_time ? new Date(status.sign_off_time).getTime() : now.getTime();
+    const start = Date.parse(status.sign_on_time);
+    const end = status.sign_off_time
+      ? Date.parse(status.sign_off_time)
+      : Math.min(now.getTime(), limitAtMs ?? Infinity);
     let breakMs = 0;
     for (const b of status.breaks) {
-      const bStart = new Date(b.start_time).getTime();
-      const bEnd = b.end_time ? new Date(b.end_time).getTime() : now.getTime();
-      breakMs += bEnd - bStart;
+      const bStart = Math.min(Date.parse(b.start_time), end);
+      const bEnd = Math.min(b.end_time ? Date.parse(b.end_time) : end, end);
+      breakMs += Math.max(0, bEnd - bStart);
     }
     elapsedMs = end - start - breakMs;
   }
@@ -200,8 +244,18 @@ export default function HourlyWorkScreen() {
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea}>
+        <OvertimeApprovalModal
+          visible={awaitingOvertime && !overtimeClosed}
+          busy={busy}
+          onSubmit={handleOvertimeDecision}
+          onLater={() => setOvertimeClosed(true)}
+        />
+
         <ThemedText type="subtitle">{shift.customer_name}</ThemedText>
-        <ThemedText type="small">{shift.role}</ThemedText>
+        <ThemedText type="small">
+          {shift.role}
+          {shift.is_overtime ? " · Overtime" : ""}
+        </ThemedText>
 
         {!status && (
           <TouchableOpacity
@@ -289,10 +343,24 @@ export default function HourlyWorkScreen() {
               </>
             )}
 
-            {limitReached && (
+            {awaitingOvertime && (
+              <>
+                <ThemedText themeColor="dangerText" style={styles.centered}>
+                  7.5 hours reached. Your clock has stopped. See your supervisor to approve overtime.
+                </ThemedText>
+                <TouchableOpacity
+                  style={[styles.button, { backgroundColor: theme.textPrimary }]}
+                  disabled={busy}
+                  onPress={() => setOvertimeClosed(false)}
+                >
+                  <ThemedText style={{ color: theme.bg, fontWeight: "600" }}>Get overtime approval</ThemedText>
+                </TouchableOpacity>
+              </>
+            )}
+
+            {overtimeDeclined && (
               <ThemedText themeColor="dangerText" style={styles.centered}>
-                You&apos;ve reached 7.5 paid hours, the most a shift pays. Please sign off. Any overtime
-                is paid on a separate shift.
+                Overtime was declined{limit?.decided_by ? ` by ${limit.decided_by}` : ""}. Please sign off.
               </ThemedText>
             )}
 

@@ -119,17 +119,32 @@ function fetchJobs(sb: Supabase, start: string, end: string) {
   );
 }
 
-// Flat unpaid meal break deducted from every shift, whether or not it was
-// taken (other breaks are paid), and paid hours capped at 7.5 per shift —
-// overtime is a separate shift. Must match paid_hours() in 0015.
+// Paid hours rule (must match paid_hours() in migration 0018): sign-on to
+// sign-off, minus a flat 30 min meal break on the person's FIRST hourly
+// sign-on of the day only (other breaks are paid), capped at 7.5 h per shift.
 const MEAL_BREAK_MS = 30 * 60_000;
 const MAX_PAID_HOURS = 7.5;
 
-/** Paid hours for one sign-on: (sign-off − sign-on − 30 min), capped at 7.5. 0 if still signed on. */
-function workedHours(s: SignOnRow): number {
-  if (!s.sign_off_time) return 0;
-  const hours = Math.max(0, Date.parse(s.sign_off_time) - Date.parse(s.sign_on_time) - MEAL_BREAK_MS) / 3_600_000;
-  return Math.min(MAX_PAID_HOURS, hours);
+/** Returns a paid-hours function for these sign-ons (it needs them all to know each person's first shift of the day). */
+function paidHoursFor(signOns: SignOnRow[]): (s: SignOnRow) => number {
+  const firstOfDay = new Map<string, SignOnRow>();
+  for (const s of signOns) {
+    const key = `${s.staff_id}|${s.shifts.date}`;
+    const current = firstOfDay.get(key);
+    if (
+      !current ||
+      s.sign_on_time < current.sign_on_time ||
+      (s.sign_on_time === current.sign_on_time && s.id < current.id)
+    ) {
+      firstOfDay.set(key, s);
+    }
+  }
+  return (s) => {
+    if (!s.sign_off_time) return 0;
+    const meal = firstOfDay.get(`${s.staff_id}|${s.shifts.date}`)?.id === s.id ? MEAL_BREAK_MS : 0;
+    const hours = Math.max(0, Date.parse(s.sign_off_time) - Date.parse(s.sign_on_time) - meal) / 3_600_000;
+    return Math.min(MAX_PAID_HOURS, hours);
+  };
 }
 
 function sumBy<T>(rows: T[], key: (r: T) => string, value: (r: T) => number) {
@@ -248,6 +263,7 @@ export async function loadProductivity(sb: Supabase, { start, end }: Range) {
 
   const sizes = sumBy(containers, (j) => (j.size === "20ft" || j.size === "40ft" ? j.size : "Other"), () => 1);
 
+  const workedHours = paidHoursFor(signOns);
   const hoursByDay = sumBy(signOns, (s) => s.shifts.date, workedHours);
   const hoursBySite = sumBy(signOns, (s) => site(s.shifts.customer_id), workedHours);
   const totalHours = [...hoursByDay.values()].reduce((a, b) => a + b, 0);
@@ -334,6 +350,7 @@ export async function loadAttendance(sb: Supabase, { start, end, today }: Range)
     .filter((x): x is { a: AssignmentRow; mins: number } => x !== null)
     .sort((x, y) => y.a.shifts.date.localeCompare(x.a.shifts.date));
 
+  const workedHours = paidHoursFor(signOns);
   const hoursByPerson = sumBy(signOns, (s) => person(s.staff_id), workedHours);
   const weekly = sumBy(signOns, (s) => `${s.staff_id}|${weekStart(s.shifts.date)}`, workedHours);
   const over38 = [...weekly.entries()]

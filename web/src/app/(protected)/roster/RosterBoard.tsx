@@ -29,6 +29,7 @@ interface ShiftRow {
   start_time: string;
   shift_type: "hourly" | "container" | "rework";
   status: "draft" | "confirmed";
+  is_overtime?: boolean; // created by a supervisor-approved overtime (0018)
 }
 interface AssignmentRow {
   id: string;
@@ -507,7 +508,8 @@ function ShiftBlock({
     <div className={`border rounded p-2 flex flex-col gap-2 ${locked ? "border-border opacity-90" : "border-border"}`}>
       <div className="flex items-center justify-between text-sm">
         <span className="flex items-center gap-1 flex-wrap">
-          {shift.shift_type} ·{" "}
+          {shift.shift_type}
+          {shift.is_overtime && <span className="text-warning-text"> (overtime)</span>} ·{" "}
           {editingStart && !locked ? (
             <>
               <input
