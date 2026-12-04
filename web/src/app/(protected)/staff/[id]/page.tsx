@@ -1,8 +1,8 @@
 import { notFound, redirect } from "next/navigation";
 import { verifySession } from "@/lib/dal";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { AU_STATES } from "@/lib/constants";
-import { saveStaffCompliance } from "../actions";
+import { AU_STATES, STATES } from "@/lib/constants";
+import { saveStaffCompliance, setStaffState } from "../actions";
 import { VisaSection } from "./VisaSection";
 import { TaxSuperSection } from "./TaxSuperSection";
 import { DocumentField } from "./DocumentField";
@@ -12,6 +12,7 @@ interface StaffProfile {
   id: string;
   full_name: string;
   position: string | null;
+  state: string | null;
   active: boolean;
 }
 
@@ -61,7 +62,7 @@ export default async function StaffCompliancePage({ params }: { params: Promise<
 
   const { data: staff } = await supabase
     .from("profiles")
-    .select("id, full_name, position, active")
+    .select("id, full_name, position, state, active")
     .eq("id", id)
     .single<StaffProfile>();
 
@@ -130,6 +131,28 @@ export default async function StaffCompliancePage({ params }: { params: Promise<
         <h1 className="text-lg font-semibold">{staff.full_name}</h1>
         <p className="text-sm text-text-secondary">{staff.position ?? "—"}</p>
       </div>
+
+      <form action={setStaffState.bind(null, id)} className="flex items-end gap-2 text-sm">
+        <label className="flex flex-col gap-1">
+          Home state
+          <select
+            name="state"
+            defaultValue={staff.state ?? ""}
+            className="border border-border rounded px-2 py-1 bg-panel"
+          >
+            <option value="">Not set</option>
+            {STATES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className="border border-border rounded px-3 py-1">
+          Save
+        </button>
+        <span className="text-xs text-text-muted">Decides which state&apos;s roster and staff list they appear in.</span>
+      </form>
 
       <PinSection profileId={id} currentPin={currentPin} />
 

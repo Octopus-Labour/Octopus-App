@@ -1,9 +1,13 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 
-// Service-role client — bypasses RLS entirely. Only ever import this from a
-// Server Action, and only to call the Auth admin API (inviting new admin
-// logins). Never use it for ordinary data access; the regular
+// Service-role client — bypasses RLS entirely. Used in exactly two places:
+//   * the Admins page Server Action, to call the Auth admin API (inviting
+//     new admin logins);
+//   * /api/mobile/container-photo, to store checklist photos for staff who
+//     sign in by PIN — only after container_job_staff() has checked their
+//     session token in SQL.
+// Never use it for ordinary data access; the regular
 // createSupabaseServerClient (which respects RLS under the caller's own
 // session) covers everything else.
 export function createSupabaseAdminClient() {

@@ -1,4 +1,17 @@
+// All Australian states/territories — for postal addresses (e.g. a staff
+// member's residential address). Not the same as STATES below.
 export const AU_STATES = ["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"] as const;
+
+// The states Octopus Labour operates in. Customers (address.state) and
+// staff (profiles.state, their home state) use these, and the state filter
+// at the top of the web app switches between them. Add a state here (and to
+// profiles_state_check in the database, 0019) to open a new one.
+export const STATES = ["NSW", "VIC", "QLD"] as const;
+export type StateCode = (typeof STATES)[number];
+
+export function isStateCode(value: unknown): value is StateCode {
+  return typeof value === "string" && (STATES as readonly string[]).includes(value);
+}
 
 // Matches the role list used by the mobile app's shift-assignment lookups
 // (resolve_hourly_rate_key, is_shift_manager) — keep in sync.

@@ -4,6 +4,8 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { fetchReport } from "@/lib/supabase/paging";
 import { aggregateByGroup, type GroupBy } from "@/lib/reports";
 import { buildXlsxResponse } from "@/lib/xlsx-export";
+import { idsInState } from "@/lib/state/server";
+import { parseStateFilter } from "@/lib/state/shared";
 
 type View = "customer" | "staff";
 type Level = "summary" | "detail";
@@ -40,21 +42,30 @@ export async function GET(request: NextRequest) {
   const groupBy: GroupBy = searchParams.get("groupBy") === "week" ? "week" : "day";
   const filterValue = searchParams.get("filter") || null;
   const level: Level = filterValue ? "detail" : "summary";
+  // Same state filter as the Billing page: customer's state for invoicing,
+  // staff member's home state for pays.
+  const state = parseStateFilter(searchParams.get("state") ?? undefined);
 
   const supabase = await createSupabaseServerClient();
   let data: (BillingRow | PayRow)[];
+  let inState: Set<string> | null = null;
   try {
-    data = await fetchReport<BillingRow | PayRow>(
-      supabase,
-      view === "customer" ? "admin_get_billing_report" : "admin_get_pay_report",
-      start,
-      end
-    );
+    [data, inState] = await Promise.all([
+      fetchReport<BillingRow | PayRow>(
+        supabase,
+        view === "customer" ? "admin_get_billing_report" : "admin_get_pay_report",
+        start,
+        end
+      ),
+      state ? idsInState(supabase, view === "customer" ? "customers" : "profiles", state) : Promise.resolve(null),
+    ]);
   } catch (e) {
     return new Response(e instanceof Error ? e.message : "Report failed", { status: 500 });
   }
 
-  const allRows = (data ?? []) as (BillingRow | PayRow)[];
+  const allRows = ((data ?? []) as (BillingRow | PayRow)[]).filter(
+    (r) => !inState || inState.has(view === "customer" ? (r as BillingRow).customer_id : (r as PayRow).staff_id)
+  );
   const dimensionLabel = view === "customer" ? "Customer" : "Staff";
   const dimensionOf = (r: BillingRow | PayRow) =>
     view === "customer" ? (r as BillingRow).customer_name : (r as PayRow).staff_name;

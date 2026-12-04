@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
+import { STATES } from "@/lib/constants";
 import { addStaff, type FormState } from "../actions";
 
 const initialState: FormState = { error: null };
@@ -21,6 +22,16 @@ export function AddStaffForm() {
         placeholder="Position (e.g. General Labourer)"
         className="border border-border rounded px-2 py-1 bg-panel"
       />
+      <select name="state" required defaultValue="" className="border border-border rounded px-2 py-1 bg-panel">
+        <option value="" disabled>
+          Home state
+        </option>
+        {STATES.map((s) => (
+          <option key={s} value={s}>
+            {s}
+          </option>
+        ))}
+      </select>
       <input
         name="pin"
         placeholder="PIN (4–8 digits)"

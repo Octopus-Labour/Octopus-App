@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AU_STATES } from "@/lib/constants";
+import { STATES, isStateCode } from "@/lib/constants";
 import { updateCustomer } from "./actions";
 
 interface Address {
@@ -55,6 +55,10 @@ export function CustomerHeader({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (!isStateCode(state)) {
+      setError("Choose the state this customer is in.");
+      return;
+    }
     if (abn.trim() && !ABN_PATTERN.test(abn)) {
       setError("ABN must be 11 digits.");
       return;
@@ -174,9 +178,9 @@ export function CustomerHeader({
           placeholder="Suburb"
           className={`${inputClass} flex-1`}
         />
-        <select value={state} onChange={(e) => setState(e.target.value)} className={inputClass}>
-          <option value="">—</option>
-          {AU_STATES.map((s) => (
+        <select value={state} onChange={(e) => setState(e.target.value)} required className={inputClass}>
+          <option value="">State</option>
+          {STATES.map((s) => (
             <option key={s} value={s}>
               {s}
             </option>

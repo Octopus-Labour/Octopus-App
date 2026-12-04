@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { verifySession } from "@/lib/dal";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getStateFilter } from "@/lib/state/server";
+import { withState } from "@/lib/state/shared";
 import { setStaffActive } from "./actions";
 
 interface StaffRow {
   id: string;
   full_name: string;
   position: string | null;
+  state: string | null;
   active: boolean;
   created_at: string;
 }
@@ -35,13 +38,16 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
   const { profile: viewer } = await verifySession();
   const isAdmin = viewer.role === "admin" || viewer.role === "superadmin";
   const showPins = isAdmin && (await searchParams).pins === "show";
+  const state = await getStateFilter();
   const supabase = await createSupabaseServerClient();
-  const { data: staff } = await supabase
+  let staffQuery = supabase
     .from("profiles")
-    .select("id, full_name, position, active, created_at")
-    .eq("role", "staff")
-    .order("full_name")
-    .returns<StaffRow[]>();
+    .select("id, full_name, position, state, active, created_at")
+    .eq("role", "staff");
+  // Staff with no home state yet still show, so they can be given one.
+  if (state) staffQuery = staffQuery.or(`state.eq.${state},state.is.null`);
+  const { data: staff, error: staffError } = await staffQuery.order("full_name").returns<StaffRow[]>();
+  if (staffError) throw new Error(staffError.message);
 
   // staff_sensitive is RLS-gated to admin/superadmin only — operations
   // can't see it, so skip the compliance column entirely for them rather
@@ -70,11 +76,11 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
     pinByStaffId = new Map(rows.map((p) => [p.profile_id, p.pin]));
   }
 
-  const columnCount = 4 + (viewer.role !== "operations" ? 1 : 0) + (isAdmin ? 1 : 0);
+  const columnCount = 5 + (viewer.role !== "operations" ? 1 : 0) + (isAdmin ? 1 : 0);
 
   return (
     <div className="flex flex-col gap-8 max-w-3xl">
-      <h1 className="text-lg font-semibold">Staff</h1>
+      <h1 className="text-lg font-semibold">{withState("Staff", state)}</h1>
 
       <Link
         href="/staff/new"
@@ -88,6 +94,7 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
           <tr className="text-left text-text-muted">
             <th className="font-normal pr-4">Name</th>
             <th className="font-normal pr-4">Position</th>
+            <th className="font-normal pr-4">State</th>
             <th className="font-normal pr-4">Status</th>
             {viewer.role !== "operations" && <th className="font-normal pr-4">Compliance</th>}
             {isAdmin && (
@@ -106,6 +113,13 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
             <tr key={s.id} className="border-t border-border">
               <td className="py-2 pr-4">{s.full_name}</td>
               <td className="py-2 pr-4">{s.position ?? "—"}</td>
+              <td className="py-2 pr-4">
+                {s.state ?? (
+                  <Link href={`/staff/${s.id}`} className="text-xs text-warning-text" title="Set their home state on their page">
+                    Not set
+                  </Link>
+                )}
+              </td>
               <td className="py-2 pr-4">{s.active ? "Active" : "Inactive"}</td>
               {viewer.role !== "operations" && (
                 <td className="py-2 pr-4">
@@ -146,7 +160,7 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
           {(staff ?? []).length === 0 && (
             <tr>
               <td colSpan={columnCount} className="py-2 text-text-secondary">
-                No staff yet.
+                {state ? `No staff in ${state}.` : "No staff yet."}
               </td>
             </tr>
           )}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { StyleSheet, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -10,13 +10,13 @@ import { useAuth } from "@/lib/auth-context";
 import { formatDuration, formatMoney, localISODate } from "@/lib/format";
 import {
   getMyPay,
-  getMyShiftToday,
   getShiftLimit,
   getSignOnStatus,
   endBreak,
   signOff,
   signOn,
   recordOvertimeDecision,
+  resolveShiftForScreen,
   startBreak,
   undoSignOff,
   type PayItem,
@@ -54,6 +54,8 @@ function formatClock(d: Date) {
 export default function HourlyWorkScreen() {
   const { staff } = useAuth();
   const theme = useTheme();
+  // The shift picked on the Work tab (when rostered on more than once today).
+  const { shiftId } = useLocalSearchParams<{ shiftId?: string }>();
   const [loading, setLoading] = useState(true);
   const [shift, setShift] = useState<ShiftToday | null>(null);
   const [status, setStatus] = useState<SignOnStatus | null>(null);
@@ -67,7 +69,7 @@ export default function HourlyWorkScreen() {
 
   const refresh = useCallback(async () => {
     if (!staff) return;
-    const s = await getMyShiftToday(staff.sessionToken, "hourly");
+    const s = await resolveShiftForScreen(staff.sessionToken, "hourly", shiftId);
     setShift(s);
     if (s) {
       const st = await getSignOnStatus(staff.sessionToken, s.shift_id);
@@ -87,7 +89,7 @@ export default function HourlyWorkScreen() {
         scheduleShiftLimitReminder(new Date(lim.limit_at), false).catch(() => {});
       }
     }
-  }, [staff]);
+  }, [staff, shiftId]);
 
   // Reload every time the screen comes into view, so a shift rostered in the
   // web app after the app was opened still shows up.

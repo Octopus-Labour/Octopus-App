@@ -3,21 +3,28 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isStateCode } from "@/lib/constants";
 
 export type FormState = { error: string | null; ok?: boolean };
 
 // Used with useActionState so a rejected PIN (duplicate, wrong format)
 // shows next to the form instead of crashing to an error page.
 export async function addStaff(_prev: FormState, formData: FormData): Promise<FormState> {
+  const state = String(formData.get("state") || "");
+  if (!isStateCode(state)) return { error: "Choose their home state." };
+
   const supabase = await createSupabaseServerClient();
 
-  const { error } = await supabase.rpc("admin_create_staff", {
+  const { data: newId, error } = await supabase.rpc("admin_create_staff", {
     p_full_name: String(formData.get("full_name") || ""),
     p_position: String(formData.get("position") || "") || null,
     p_pin: String(formData.get("pin") || ""),
   });
 
   if (error) return { error: error.message };
+
+  const { error: stateError } = await supabase.from("profiles").update({ state }).eq("id", newId as string);
+  if (stateError) return { error: `Staff member added, but their state wasn't saved: ${stateError.message}` };
   revalidatePath("/staff");
   redirect("/staff");
 }
@@ -33,6 +40,18 @@ export async function setStaffPin(profileId: string, _prev: FormState, formData:
   revalidatePath("/staff");
   revalidatePath(`/staff/${profileId}`);
   return { error: null, ok: true };
+}
+
+// Home state (NSW/VIC/QLD), or blank to clear it.
+export async function setStaffState(id: string, formData: FormData) {
+  const value = String(formData.get("state") || "");
+  if (value && !isStateCode(value)) throw new Error("Unknown state");
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.from("profiles").update({ state: value || null }).eq("id", id);
+  if (error) throw new Error(error.message);
+  revalidatePath("/staff");
+  revalidatePath(`/staff/${id}`);
+  revalidatePath("/roster");
 }
 
 export async function setStaffActive(id: string, active: boolean) {

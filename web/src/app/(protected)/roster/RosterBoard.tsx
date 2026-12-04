@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AU_STATES, ROLES } from "@/lib/constants";
+import { ROLES, SHIFT_TYPES, STATES, type StateCode } from "@/lib/constants";
 import {
   addContainerJob,
+  addShift,
   assignStaffToRole,
   moveAssignment,
   removeContainerJob,
@@ -17,11 +18,13 @@ interface CustomerRow {
   id: string;
   name: string;
   address: { state?: string } | null;
+  state: string | null;
 }
 interface StaffRow {
   id: string;
   full_name: string;
   position: string | null;
+  state: string | null;
 }
 interface ShiftRow {
   id: string;
@@ -69,6 +72,8 @@ function requiredRole(shiftType: string): string | null {
 }
 
 export function RosterBoard({
+  date,
+  state,
   customers,
   staff,
   shifts,
@@ -76,6 +81,8 @@ export function RosterBoard({
   jobs,
   containerRateCards,
 }: {
+  date: string;
+  state: StateCode | null;
   customers: CustomerRow[];
   staff: StaffRow[];
   shifts: ShiftRow[];
@@ -87,6 +94,9 @@ export function RosterBoard({
   const [dragOverZone, setDragOverZone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [staffQuery, setStaffQuery] = useState("");
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [allStates, setAllStates] = useState(false);
 
   const shiftById = useMemo(() => new Map(shifts.map((s) => [s.id, s])), [shifts]);
   const customerById = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers]);
@@ -228,20 +238,46 @@ export function RosterBoard({
     setSelected(null);
   }
 
+  // Staff panel: the picked state's people plus anyone with no home state
+  // yet (unless "all states" is on), narrowed by the name search.
+  const sq = staffQuery.trim().toLowerCase();
+  const visibleStaff = staff.filter(
+    (s) =>
+      (allStates || !state || !s.state || s.state === state) &&
+      (!sq || s.full_name.toLowerCase().includes(sq))
+  );
   const rosteredStaffIds = new Set(assignments.map((a) => a.staff_id));
-  const unassignedStaff = staff.filter((s) => !rosteredStaffIds.has(s.id));
-  const rosteredStaff = staff.filter((s) => rosteredStaffIds.has(s.id));
+  const unassignedStaff = visibleStaff.filter((s) => !rosteredStaffIds.has(s.id));
+  const rosteredStaff = visibleStaff.filter((s) => rosteredStaffIds.has(s.id));
 
+  const cq = customerQuery.trim().toLowerCase();
+  const stateCustomers = state ? customers.filter((c) => c.state === state) : customers;
+  const visibleCustomers = stateCustomers.filter((c) => !cq || c.name.toLowerCase().includes(cq));
   const customersByState = new Map<string, CustomerRow[]>();
-  for (const c of customers) {
-    const state = c.address?.state || "Other";
-    if (!customersByState.has(state)) customersByState.set(state, []);
-    customersByState.get(state)!.push(c);
+  for (const c of visibleCustomers) {
+    const key = c.state && (STATES as readonly string[]).includes(c.state) ? c.state : "No state";
+    if (!customersByState.has(key)) customersByState.set(key, []);
+    customersByState.get(key)!.push(c);
   }
+  const groupOrder = [...STATES, "No state"];
 
   return (
     <div className="flex gap-6 items-start">
       <aside className="w-56 shrink-0 border border-border rounded p-3 flex flex-col gap-3 sticky top-8 max-h-[calc(100vh-4rem)] overflow-y-auto">
+        <input
+          type="search"
+          value={staffQuery}
+          onChange={(e) => setStaffQuery(e.target.value)}
+          placeholder="Search staff"
+          aria-label="Search staff by name"
+          className="border border-border rounded px-2 py-1 bg-panel text-sm"
+        />
+        {state && (
+          <label className="flex items-center gap-2 text-xs text-text-secondary">
+            <input type="checkbox" checked={allStates} onChange={(e) => setAllStates(e.target.checked)} />
+            Show staff from all states
+          </label>
+        )}
         <PoolZone
           title={`Unassigned (${unassignedStaff.length})`}
           staffList={unassignedStaff}
@@ -272,16 +308,26 @@ export function RosterBoard({
         )}
         {busy && <div className="text-xs text-text-muted">Saving…</div>}
 
-        {AU_STATES.map((st) => {
+        <input
+          type="search"
+          value={customerQuery}
+          onChange={(e) => setCustomerQuery(e.target.value)}
+          placeholder="Search customers"
+          aria-label="Search customers"
+          className="border border-border rounded px-2 py-1 bg-panel text-sm max-w-xs"
+        />
+
+        {groupOrder.map((st) => {
           const group = customersByState.get(st);
           if (!group || group.length === 0) return null;
           return (
             <div key={st} className="flex flex-col gap-3">
-              <h2 className="text-sm font-semibold text-text-secondary">{st}</h2>
+              {!state && <h2 className="text-sm font-semibold text-text-secondary">{st}</h2>}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {group.map((customer) => (
                   <CustomerColumn
                     key={customer.id}
+                    date={date}
                     customer={customer}
                     shifts={shifts.filter((s) => s.customer_id === customer.id)}
                     assignmentsByZone={assignmentsByZone}
@@ -301,8 +347,14 @@ export function RosterBoard({
             </div>
           );
         })}
-        {customers.length === 0 && (
+        {customers.length === 0 ? (
           <p className="text-sm text-text-secondary">Add customers on the Customers tab first.</p>
+        ) : stateCustomers.length === 0 ? (
+          <p className="text-sm text-text-secondary">No customers in {state}. Add one on the Customers tab.</p>
+        ) : (
+          visibleCustomers.length === 0 && (
+            <p className="text-sm text-text-secondary">No customers match &quot;{customerQuery.trim()}&quot;.</p>
+          )
         )}
       </div>
     </div>
@@ -387,6 +439,7 @@ function PoolZone({
 }
 
 function CustomerColumn({
+  date,
   customer,
   shifts,
   assignmentsByZone,
@@ -401,6 +454,7 @@ function CustomerColumn({
   containerRateCards,
   startTimeConflict,
 }: {
+  date: string;
   customer: CustomerRow;
   shifts: ShiftRow[];
   assignmentsByZone: Map<string, AssignmentRow[]>;
@@ -415,10 +469,59 @@ function CustomerColumn({
   containerRateCards: ContainerRateCardRow[];
   startTimeConflict: (shiftId: string, newStart: string) => string | null;
 }) {
+  const [adding, setAdding] = useState(false);
+
   return (
     <div className="border border-border rounded p-3 flex flex-col gap-3">
-      <h3 className="font-semibold">{customer.name}</h3>
-      {shifts.length === 0 && <p className="text-xs text-text-secondary">No shifts today.</p>}
+      <div className="flex items-center gap-2">
+        <h3 className="font-semibold">{customer.name}</h3>
+        <button
+          type="button"
+          onClick={() => setAdding((v) => !v)}
+          title={`Add a shift for ${customer.name}`}
+          aria-label={`Add a shift for ${customer.name}`}
+          aria-expanded={adding}
+          className="border border-border rounded w-6 h-6 leading-none text-sm"
+        >
+          {adding ? "−" : "+"}
+        </button>
+      </div>
+      {adding && (
+        <form
+          action={async (formData) => {
+            await addShift(formData);
+            setAdding(false);
+          }}
+          className="flex flex-wrap gap-2 items-end text-sm border border-dashed border-border rounded p-2"
+        >
+          <input type="hidden" name="customer_id" value={customer.id} />
+          <input type="hidden" name="date" value={date} />
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Shift type
+            <select name="shift_type" className="border border-border rounded px-2 py-1 bg-panel text-sm text-foreground">
+              {SHIFT_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Start
+            <input
+              type="time"
+              name="start_time"
+              defaultValue="07:00"
+              required
+              className="border border-border rounded px-2 py-1 bg-panel text-sm text-foreground"
+            />
+          </label>
+          <button type="submit" className="bg-foreground text-bg rounded px-3 py-1">
+            Add shift
+          </button>
+        </form>
+      )}
+      {shifts.length === 0 && !adding && <p className="text-xs text-text-secondary">No shifts today.</p>}
       {shifts.map((shift) => (
         <ShiftBlock
           key={shift.id}

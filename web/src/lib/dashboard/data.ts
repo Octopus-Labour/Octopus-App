@@ -1,7 +1,7 @@
 import "server-only";
 import type { createSupabaseServerClient } from "@/lib/supabase/server";
 import { fetchAllRows, fetchReport } from "@/lib/supabase/paging";
-import { SEVERITY_LEVELS } from "@/lib/constants";
+import { SEVERITY_LEVELS, type StateCode } from "@/lib/constants";
 import { formatValue } from "@/components/charts/format";
 import {
   addDays,
@@ -21,11 +21,48 @@ export interface Range {
   start: string;
   end: string;
   today: string;
+  /** The sidebar state filter; null = all states. */
+  state?: StateCode | null;
 }
 
 const LATE_GRACE_MINUTES = 5;
 const EXPIRY_WINDOW_DAYS = 60;
 const HOURS_FLAG = 38;
+
+// ---------------------------------------------------------------------------
+// State scope. With a state picked, site-based numbers count only customers
+// in that state (customers.state) and people-based numbers count only staff
+// whose home state it is (profiles.state). Work is counted by where it
+// happened, so someone from NSW working a VIC shift counts under VIC.
+// ---------------------------------------------------------------------------
+
+interface Scope {
+  site: (customerId: string | null | undefined) => boolean;
+  siteName: (customerName: string | null | undefined) => boolean;
+  staff: (profileId: string | null | undefined) => boolean;
+}
+
+const ALL: Scope = { site: () => true, siteName: () => true, staff: () => true };
+
+async function loadScope(sb: Supabase, state: StateCode | null | undefined): Promise<Scope> {
+  if (!state) return ALL;
+  const [customers, staff] = await Promise.all([
+    fetchAllRows<{ id: string; name: string }>((from, to) =>
+      sb.from("customers").select("id, name").eq("state", state).order("id").range(from, to)
+    ),
+    fetchAllRows<{ id: string }>((from, to) =>
+      sb.from("profiles").select("id").eq("state", state).order("id").range(from, to)
+    ),
+  ]);
+  const ids = new Set(customers.map((c) => c.id));
+  const names = new Set(customers.map((c) => c.name));
+  const staffIds = new Set(staff.map((p) => p.id));
+  return {
+    site: (id) => !!id && ids.has(id),
+    siteName: (name) => !!name && names.has(name),
+    staff: (id) => !!id && staffIds.has(id),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Raw fetches. Anything that can exceed 1000 rows pages via fetchAllRows,
@@ -166,16 +203,22 @@ function ranked(map: Map<string, number>, limit = 15) {
 
 interface ReportRow {
   item_date: string;
+  customer_id?: string; // billing report only
   customer_name: string;
   label: string;
   amount: number;
 }
 
-export async function loadMoney(sb: Supabase, { start, end }: Range) {
-  const [billing, pay] = await Promise.all([
+export async function loadMoney(sb: Supabase, { start, end, state }: Range) {
+  const [billingAll, payAll, scope] = await Promise.all([
     fetchReport<ReportRow>(sb, "admin_get_billing_report", start, end),
     fetchReport<ReportRow>(sb, "admin_get_pay_report", start, end),
+    loadScope(sb, state),
   ]);
+  // Labour cost is counted by site here (to line up with revenue per site),
+  // so the pay report is matched on the site name it carries.
+  const billing = billingAll.filter((r) => scope.site(r.customer_id));
+  const pay = payAll.filter((r) => scope.siteName(r.customer_name));
 
   const revenue = billing.reduce((s, r) => s + Number(r.amount), 0);
   const cost = pay.reduce((s, r) => s + Number(r.amount), 0);
@@ -235,12 +278,15 @@ function containerMinutes(j: JobRow): number | null {
   return minutes > 0 && minutes <= 24 * 60 ? minutes : null;
 }
 
-export async function loadProductivity(sb: Supabase, { start, end }: Range) {
-  const [jobs, signOns, customers] = await Promise.all([
+export async function loadProductivity(sb: Supabase, { start, end, state }: Range) {
+  const [jobsAll, signOnsAll, customers, scope] = await Promise.all([
     fetchJobs(sb, start, end),
     fetchSignOns(sb, start, end),
     fetchCustomerNames(sb),
+    loadScope(sb, state),
   ]);
+  const jobs = jobsAll.filter((j) => scope.site(j.shifts.customer_id));
+  const signOns = signOnsAll.filter((s) => scope.site(s.shifts.customer_id));
   const site = (id: string) => customers.get(id) ?? "Unknown site";
   const days = eachDay(start, end);
 
@@ -298,13 +344,16 @@ export async function loadProductivity(sb: Supabase, { start, end }: Range) {
 // Attendance
 // ---------------------------------------------------------------------------
 
-export async function loadAttendance(sb: Supabase, { start, end, today }: Range) {
-  const [assignments, signOns, customers, people] = await Promise.all([
+export async function loadAttendance(sb: Supabase, { start, end, today, state }: Range) {
+  const [assignmentsAll, signOnsAll, customers, people, scope] = await Promise.all([
     fetchAssignments(sb, start, end),
     fetchSignOns(sb, start, end),
     fetchCustomerNames(sb),
     fetchProfileNames(sb),
+    loadScope(sb, state),
   ]);
+  const assignments = assignmentsAll.filter((a) => scope.site(a.shifts.customer_id));
+  const signOns = signOnsAll.filter((s) => scope.site(s.shifts.customer_id));
   const site = (id: string) => customers.get(id) ?? "Unknown site";
   const person = (id: string) => people.get(id) ?? "Unknown";
   // Only hourly shifts have a sign-on in the mobile app — container/rework
@@ -413,7 +462,7 @@ interface IncidentRow {
   details: { incidentType?: string; potentialSeverity?: string } | null;
 }
 
-export async function loadSafety(sb: Supabase, { start, end, today }: Range) {
+export async function loadSafety(sb: Supabase, { start, end, today, state }: Range) {
   // created_at is a UTC instant; widen by a day each side, then bucket in Sydney time.
   const from = `${addDays(start, -1)}T00:00:00Z`;
   const to = `${addDays(end, 1)}T23:59:59Z`;
@@ -422,7 +471,19 @@ export async function loadSafety(sb: Supabase, { start, end, today }: Range) {
     return d >= start && d <= end;
   };
 
-  const [hazardsAll, incidentsAll, customers, openHazards, openIncidents, last] = await Promise.all([
+  // With a state picked, reports count by their site's state (reports with
+  // no site only show under "All states").
+  const openHazardsQuery = state
+    ? sb.from("hazard_reports").select("id, customers!inner(state)", { count: "exact", head: true }).eq("customers.state", state)
+    : sb.from("hazard_reports").select("id", { count: "exact", head: true });
+  const openIncidentsQuery = state
+    ? sb.from("incident_reports").select("id, customers!inner(state)", { count: "exact", head: true }).eq("customers.state", state)
+    : sb.from("incident_reports").select("id", { count: "exact", head: true });
+  const lastQuery = state
+    ? sb.from("incident_reports").select("created_at, customers!inner(state)").eq("customers.state", state)
+    : sb.from("incident_reports").select("created_at");
+
+  const [hazardsAll, incidentsAll, customers, openHazards, openIncidents, last, scope] = await Promise.all([
     fetchAllRows<HazardRow>((f, t) =>
       sb.from("hazard_reports").select("id, created_at, category, severity, customer_id").gte("created_at", from).lte("created_at", to).order("id").range(f, t)
     ),
@@ -430,14 +491,15 @@ export async function loadSafety(sb: Supabase, { start, end, today }: Range) {
       sb.from("incident_reports").select("id, created_at, customer_id, details").gte("created_at", from).lte("created_at", to).order("id").range(f, t)
     ),
     fetchCustomerNames(sb),
-    sb.from("hazard_reports").select("id", { count: "exact", head: true }).neq("status", "resolved"),
-    sb.from("incident_reports").select("id", { count: "exact", head: true }).neq("status", "resolved"),
-    sb.from("incident_reports").select("created_at").order("created_at", { ascending: false }).limit(1),
+    openHazardsQuery.neq("status", "resolved"),
+    openIncidentsQuery.neq("status", "resolved"),
+    lastQuery.order("created_at", { ascending: false }).limit(1).returns<{ created_at: string }[]>(),
+    loadScope(sb, state),
   ]);
   for (const r of [openHazards, openIncidents, last]) if (r.error) throw new Error(r.error.message);
 
-  const hazards = hazardsAll.filter((h) => inRange(h.created_at));
-  const incidents = incidentsAll.filter((i) => inRange(i.created_at));
+  const hazards = hazardsAll.filter((h) => inRange(h.created_at) && (!state || scope.site(h.customer_id)));
+  const incidents = incidentsAll.filter((i) => inRange(i.created_at) && (!state || scope.site(i.customer_id)));
   const site = (id: string | null) => (id ? customers.get(id) ?? "Unknown site" : "Other");
 
   const weeks = eachWeek(start, end);
@@ -506,11 +568,13 @@ interface SensitiveRow {
   visa_expiry: string | null;
 }
 
-export async function loadCompliance(sb: Supabase, { today }: Range) {
+export async function loadCompliance(sb: Supabase, { today, state }: Range) {
   const [staff, sensitive] = await Promise.all([
-    fetchAllRows<{ id: string; full_name: string }>((f, t) =>
-      sb.from("profiles").select("id, full_name").eq("role", "staff").eq("active", true).order("id").range(f, t)
-    ),
+    fetchAllRows<{ id: string; full_name: string }>((f, t) => {
+      let q = sb.from("profiles").select("id, full_name").eq("role", "staff").eq("active", true);
+      if (state) q = q.eq("state", state);
+      return q.order("id").range(f, t);
+    }),
     fetchAllRows<SensitiveRow>((f, t) =>
       sb
         .from("staff_sensitive")
@@ -583,30 +647,46 @@ export async function loadCompliance(sb: Supabase, { today }: Range) {
 // Roster & leave — always the next 7 days from today, independent of the range filter.
 // ---------------------------------------------------------------------------
 
-export async function loadRoster(sb: Supabase, { today }: Range) {
+interface LeaveRow {
+  id: string;
+  staff_id: string;
+  type: string;
+  start_date: string;
+  end_date: string;
+  profiles: { full_name: string } | null;
+}
+
+export async function loadRoster(sb: Supabase, { today, state }: Range) {
   const end = addDays(today, 6);
-  const [shifts, assignments, customers, leave, pending] = await Promise.all([
+  const pendingQuery = state
+    ? sb.from("leave_requests").select("id, profiles!inner(state)", { count: "exact", head: true }).eq("profiles.state", state)
+    : sb.from("leave_requests").select("id", { count: "exact", head: true });
+  const [shiftsAll, assignmentsAll, customers, leaveAll, pending, scope] = await Promise.all([
     fetchAllRows<{ id: string; date: string; start_time: string; shift_type: string; status: string; customer_id: string }>(
       (f, t) =>
         sb.from("shifts").select("id, date, start_time, shift_type, status, customer_id").gte("date", today).lte("date", end).order("id").range(f, t)
     ),
     fetchAssignments(sb, today, end),
     fetchCustomerNames(sb),
-    fetchAllRows<{ id: string; type: string; start_date: string; end_date: string; profiles: { full_name: string } | null }>(
+    fetchAllRows<LeaveRow>(
       (f, t) =>
         sb
           .from("leave_requests")
-          .select("id, type, start_date, end_date, profiles(full_name)")
+          .select("id, staff_id, type, start_date, end_date, profiles(full_name)")
           .eq("status", "approved")
           .lte("start_date", end)
           .gte("end_date", today)
           .order("id")
           .range(f, t)
-          .returns<{ id: string; type: string; start_date: string; end_date: string; profiles: { full_name: string } | null }[]>()
+          .returns<LeaveRow[]>()
     ),
-    sb.from("leave_requests").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    pendingQuery.eq("status", "pending"),
+    loadScope(sb, state),
   ]);
   if (pending.error) throw new Error(pending.error.message);
+  const shifts = shiftsAll.filter((s) => scope.site(s.customer_id));
+  const assignments = assignmentsAll.filter((a) => scope.site(a.shifts.customer_id));
+  const leave = leaveAll.filter((l) => scope.staff(l.staff_id));
   const site = (id: string) => customers.get(id) ?? "Unknown site";
 
   const hasManager = new Set(assignments.filter((a) => a.role === "Manager").map((a) => a.shift_id));

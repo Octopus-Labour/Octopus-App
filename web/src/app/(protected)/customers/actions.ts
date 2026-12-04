@@ -3,10 +3,18 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { DEFAULT_HOURLY_POSITIONS } from "@/lib/constants";
+import { DEFAULT_HOURLY_POSITIONS, STATES, isStateCode } from "@/lib/constants";
+
+// customers.state is generated from address.state (0019), and every page
+// filters by it, so it has to be one of the states we operate in.
+function requireState(state: string) {
+  if (!isStateCode(state)) throw new Error(`Choose a state (${STATES.join(", ")}).`);
+  return state;
+}
 
 export async function addCustomer(formData: FormData) {
   const supabase = await createSupabaseServerClient();
+  const state = requireState(String(formData.get("state") || ""));
 
   const { data: customer, error } = await supabase
     .from("customers")
@@ -15,7 +23,7 @@ export async function addCustomer(formData: FormData) {
       address: {
         street: String(formData.get("street") || ""),
         suburb: String(formData.get("suburb") || ""),
-        state: String(formData.get("state") || ""),
+        state,
         postcode: String(formData.get("postcode") || ""),
       },
       operating_hours: String(formData.get("operating_hours") || "") || null,
@@ -77,6 +85,7 @@ export async function updateCustomer(
     operatingHours: string | null;
   } & CustomerContacts
 ) {
+  requireState(details.address.state);
   const supabase = await createSupabaseServerClient();
 
   const { error } = await supabase

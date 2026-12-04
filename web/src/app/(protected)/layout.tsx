@@ -6,7 +6,9 @@ import { BrandLogo } from "@/lib/theme/BrandLogo";
 import { CollapsibleSidebar } from "@/lib/settings/CollapsibleSidebar";
 import { NOTIFICATIONS_COOKIE_NAME, parseNotificationsPref } from "@/lib/settings/shared";
 import { NavDropdown } from "@/lib/nav/NavDropdown";
-import { logout } from "./actions";
+import { StateSwitcher } from "@/lib/state/StateSwitcher";
+import { STATE_FILTER_COOKIE_NAME, parseStateFilter } from "@/lib/state/shared";
+import { logout, setStateFilter } from "./actions";
 
 export default async function ProtectedLayout({
   children,
@@ -16,14 +18,22 @@ export default async function ProtectedLayout({
   const { profile } = await verifySession();
   const cookieStore = await cookies();
   const notificationsOn = parseNotificationsPref(cookieStore.get(NOTIFICATIONS_COOKIE_NAME)?.value);
+  const stateFilter = parseStateFilter(cookieStore.get(STATE_FILTER_COOKIE_NAME)?.value);
 
   let hazardOpenCount = 0;
   let incidentOpenCount = 0;
   if (notificationsOn) {
     const supabase = await createSupabaseServerClient();
+    // Badge counts follow the state filter (reports count by their site's state).
+    const hazards = stateFilter
+      ? supabase.from("hazard_reports").select("id, customers!inner(state)", { count: "exact", head: true }).eq("customers.state", stateFilter)
+      : supabase.from("hazard_reports").select("id", { count: "exact", head: true });
+    const incidents = stateFilter
+      ? supabase.from("incident_reports").select("id, customers!inner(state)", { count: "exact", head: true }).eq("customers.state", stateFilter)
+      : supabase.from("incident_reports").select("id", { count: "exact", head: true });
     const [{ count: hazardCount }, { count: incidentCount }] = await Promise.all([
-      supabase.from("hazard_reports").select("id", { count: "exact", head: true }).eq("status", "open"),
-      supabase.from("incident_reports").select("id", { count: "exact", head: true }).eq("status", "open"),
+      hazards.eq("status", "open"),
+      incidents.eq("status", "open"),
     ]);
     hazardOpenCount = hazardCount ?? 0;
     incidentOpenCount = incidentCount ?? 0;
@@ -37,6 +47,7 @@ export default async function ProtectedLayout({
           <span className="text-sm font-semibold">Octopus Labour</span>
         </div>
         <div className="text-sm text-text-secondary">{profile.full_name}</div>
+        <StateSwitcher current={stateFilter} action={setStateFilter} />
         <nav className="flex flex-col gap-2">
           <Link href="/overview" className="text-sm">
             Dashboard

@@ -1,4 +1,4 @@
-import { AU_STATES } from "@/lib/constants";
+import { STATES } from "@/lib/constants";
 import { addCustomer } from "../actions";
 
 export default function NewCustomerPage() {
@@ -20,9 +20,9 @@ export default function NewCustomerPage() {
             placeholder="Suburb"
             className="border border-border rounded px-2 py-1 bg-panel flex-1"
           />
-          <select name="state" className="border border-border rounded px-2 py-1 bg-panel">
-            <option value="">—</option>
-            {AU_STATES.map((s) => (
+          <select name="state" required className="border border-border rounded px-2 py-1 bg-panel">
+            <option value="">State</option>
+            {STATES.map((s) => (
               <option key={s} value={s}>
                 {s}
               </option>

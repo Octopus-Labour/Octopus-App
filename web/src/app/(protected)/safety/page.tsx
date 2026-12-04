@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getStateFilter } from "@/lib/state/server";
+import { withState } from "@/lib/state/shared";
 import { HAZARD_CATEGORIES, INCIDENT_TYPES, REPORT_STATUSES, SEVERITY_LEVELS, YES_NO } from "@/lib/constants";
 import { submitHazardReport, submitIncidentReport, updateHazardReport, updateIncidentReport } from "./actions";
 
@@ -51,6 +53,10 @@ export default async function SafetyPage({
   const type: ReportType = params.type === "incident" ? "incident" : "hazard";
   const statusFilter = params.status || "all";
 
+  const state = await getStateFilter();
+  // With a state picked, reports show by their site's state; reports with
+  // no site only show under "All states".
+  const customerEmbed = state ? "customers!inner(name, state)" : "customers(name)";
   const supabase = await createSupabaseServerClient();
 
   let staff: StaffOption[] = [];
@@ -66,7 +72,12 @@ export default async function SafetyPage({
         .eq("active", true)
         .order("full_name")
         .returns<StaffOption[]>(),
-      supabase.from("customers").select("id, name").order("name").returns<CustomerOption[]>(),
+      (state
+        ? supabase.from("customers").select("id, name").eq("state", state)
+        : supabase.from("customers").select("id, name")
+      )
+        .order("name")
+        .returns<CustomerOption[]>(),
     ]);
     staff = staffData ?? [];
     customers = customerData ?? [];
@@ -74,10 +85,11 @@ export default async function SafetyPage({
     let query = supabase
       .from("hazard_reports")
       .select(
-        "id, category, description, severity, status, review_notes, created_at, profiles!staff_id(full_name), customers(name)"
+        `id, category, description, severity, status, review_notes, created_at, profiles!staff_id(full_name), ${customerEmbed}`
       )
       .order("created_at", { ascending: false });
     if (statusFilter !== "all") query = query.eq("status", statusFilter);
+    if (state) query = query.eq("customers.state", state);
     const { data, error } = await query.returns<HazardRow[]>();
     if (error) throw new Error(error.message);
     hazardReports = data ?? [];
@@ -85,10 +97,11 @@ export default async function SafetyPage({
     let query = supabase
       .from("incident_reports")
       .select(
-        "id, report_no, description, status, review_notes, details, created_at, profiles!staff_id(full_name), customers(name)"
+        `id, report_no, description, status, review_notes, details, created_at, profiles!staff_id(full_name), ${customerEmbed}`
       )
       .order("created_at", { ascending: false });
     if (statusFilter !== "all") query = query.eq("status", statusFilter);
+    if (state) query = query.eq("customers.state", state);
     const { data, error } = await query.returns<IncidentRow[]>();
     if (error) throw new Error(error.message);
     incidentReports = data ?? [];
@@ -96,7 +109,7 @@ export default async function SafetyPage({
 
   return (
     <div className="flex flex-col gap-6 max-w-3xl">
-      <h1 className="text-lg font-semibold">Safety reports</h1>
+      <h1 className="text-lg font-semibold">{withState("Safety reports", state)}</h1>
 
       <div className="flex gap-2 border border-border rounded p-1 text-sm self-start">
         <Link
@@ -380,10 +393,10 @@ export default async function SafetyPage({
             ))}
 
           {type === "hazard" && hazardReports.length === 0 && (
-            <p className="text-sm text-text-secondary">No hazard reports.</p>
+            <p className="text-sm text-text-secondary">{state ? `No hazard reports in ${state}.` : "No hazard reports."}</p>
           )}
           {type === "incident" && incidentReports.length === 0 && (
-            <p className="text-sm text-text-secondary">No incident reports.</p>
+            <p className="text-sm text-text-secondary">{state ? `No incident reports in ${state}.` : "No incident reports."}</p>
           )}
         </div>
       )}

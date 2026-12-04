@@ -1,19 +1,21 @@
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { SHIFT_TYPES } from "@/lib/constants";
-import { addShift } from "./actions";
+import { getStateFilter } from "@/lib/state/server";
+import { withState } from "@/lib/state/shared";
 import { RosterBoard } from "./RosterBoard";
 
 interface CustomerRow {
   id: string;
   name: string;
   address: { state?: string } | null;
+  state: string | null;
 }
 
 interface StaffRow {
   id: string;
   full_name: string;
   position: string | null;
+  state: string | null;
 }
 
 interface ShiftRow {
@@ -60,12 +62,16 @@ export default async function RosterPage({
   const params = await searchParams;
   const date = params.date || new Date().toISOString().slice(0, 10);
 
+  const state = await getStateFilter();
   const supabase = await createSupabaseServerClient();
+  // Everything for the day comes down (so clashes with a shift in another
+  // state still show up); the board shows the picked state's customers and
+  // staff, with a "show staff from all states" switch since people travel.
   const [{ data: customers }, { data: staff }, { data: shifts }] = await Promise.all([
-    supabase.from("customers").select("id, name, address").order("name").returns<CustomerRow[]>(),
+    supabase.from("customers").select("id, name, address, state").order("name").returns<CustomerRow[]>(),
     supabase
       .from("profiles")
-      .select("id, full_name, position")
+      .select("id, full_name, position, state")
       .eq("role", "staff")
       .eq("active", true)
       .order("full_name")
@@ -105,7 +111,7 @@ export default async function RosterPage({
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center gap-4">
-        <h1 className="text-lg font-semibold">Roster</h1>
+        <h1 className="text-lg font-semibold">{withState("Roster", state)}</h1>
         <Link href={`/roster?date=${addDays(date, -1)}`} className="text-sm">
           {"< Prev"}
         </Link>
@@ -125,47 +131,10 @@ export default async function RosterPage({
         </Link>
       </div>
 
-      <form
-        action={addShift}
-        className="flex flex-wrap gap-2 items-end border border-border rounded p-4 text-sm max-w-3xl"
-      >
-        <input type="hidden" name="date" value={date} />
-        <h2 className="w-full text-sm font-semibold mb-1">Add shift for {date}</h2>
-        <label className="flex flex-col gap-1">
-          Customer
-          <select name="customer_id" required className="border border-border rounded px-2 py-1 bg-panel">
-            {(customers ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1">
-          Shift type
-          <select name="shift_type" className="border border-border rounded px-2 py-1 bg-panel">
-            {SHIFT_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1">
-          Start time
-          <input
-            type="time"
-            name="start_time"
-            defaultValue="07:00"
-            className="border border-border rounded px-2 py-1 bg-panel"
-          />
-        </label>
-        <button type="submit" className="bg-foreground text-bg rounded px-3 py-1.5">
-          Add shift
-        </button>
-      </form>
 
       <RosterBoard
+        date={date}
+        state={state}
         customers={customers ?? []}
         staff={staff ?? []}
         shifts={shifts ?? []}

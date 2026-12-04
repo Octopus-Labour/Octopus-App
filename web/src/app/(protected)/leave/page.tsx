@@ -1,4 +1,6 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getStateFilter } from "@/lib/state/server";
+import { withState } from "@/lib/state/shared";
 import { LEAVE_TYPES } from "@/lib/constants";
 import { setLeaveStatus, submitLeaveRequest } from "./actions";
 
@@ -19,27 +21,34 @@ interface StaffOption {
 }
 
 export default async function LeavePage() {
+  // With a state picked, leave shows for staff whose home state it is.
+  const state = await getStateFilter();
   const supabase = await createSupabaseServerClient();
+  let requestsQuery = supabase
+    .from("leave_requests")
+    .select(
+      state
+        ? "id, type, start_date, end_date, status, created_at, profiles!inner(full_name, state)"
+        : "id, type, start_date, end_date, status, created_at, profiles(full_name)"
+    );
+  if (state) requestsQuery = requestsQuery.eq("profiles.state", state);
+  // The "add leave" staff list stays unfiltered so no one goes missing.
+  const staffQuery = supabase.from("profiles").select("id, full_name, role").eq("active", true);
   const [{ data: requests }, { data: staff }] = await Promise.all([
-    supabase
-      .from("leave_requests")
-      .select("id, type, start_date, end_date, status, created_at, profiles(full_name)")
+    requestsQuery
       // "pending" sorts after "approved"/"declined" alphabetically, so descending
       // puts pending requests first — simple heuristic, revisit if statuses change.
       .order("status", { ascending: false })
       .order("start_date", { ascending: false })
       .returns<LeaveRow[]>(),
-    supabase
-      .from("profiles")
-      .select("id, full_name, role")
-      .eq("active", true)
+    staffQuery
       .order("full_name")
       .returns<StaffOption[]>(),
   ]);
 
   return (
     <div className="flex flex-col gap-8 max-w-2xl">
-      <h1 className="text-lg font-semibold">Leave requests</h1>
+      <h1 className="text-lg font-semibold">{withState("Leave requests", state)}</h1>
 
       <form
         action={submitLeaveRequest}
@@ -120,7 +129,7 @@ export default async function LeavePage() {
           {(requests ?? []).length === 0 && (
             <tr>
               <td colSpan={5} className="py-2 text-text-secondary">
-                No leave requests yet.
+                {state ? `No leave requests for ${state} staff.` : "No leave requests yet."}
               </td>
             </tr>
           )}

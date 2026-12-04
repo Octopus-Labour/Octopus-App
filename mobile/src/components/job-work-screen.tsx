@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { ScrollView, StyleSheet, TextInput, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -9,26 +9,33 @@ import {
   addJob,
   addNcr,
   getCrewCandidates,
+  getContainerChecklist,
   getJobsForShift,
-  getMyShiftToday,
   getRateOptions,
   pauseJob,
   resumeJob,
   setJobCrew,
   startJob,
   finaliseJob,
+  checklistProgress,
+  CHECKLIST_STEPS,
   NCR_ISSUES,
+  resolveShiftForScreen,
+  type ContainerChecklist,
   type CrewCandidate,
   type Job,
   type RateOption,
   type ShiftToday,
 } from "@/lib/staff-api";
+import { ContainerChecklistModal } from "./container-checklist-modal";
 import { ThemedText } from "./themed-text";
 import { ThemedView } from "./themed-view";
 
 export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) {
   const { staff } = useAuth();
   const theme = useTheme();
+  // The shift picked on the Work tab (when rostered on more than once today).
+  const { shiftId } = useLocalSearchParams<{ shiftId?: string }>();
 
   const [loading, setLoading] = useState(true);
   const [shift, setShift] = useState<ShiftToday | null>(null);
@@ -51,12 +58,15 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
   const [selectedStaffIds, setSelectedStaffIds] = useState<Set<string>>(new Set());
   const [participationValues, setParticipationValues] = useState<Record<string, string>>({});
   const [selectedIssues, setSelectedIssues] = useState<Set<string>>(new Set());
+  // Container checklists by job id (0019), and which one is open.
+  const [checklists, setChecklists] = useState<Record<string, ContainerChecklist | null>>({});
+  const [checklistJobId, setChecklistJobId] = useState<string | null>(null);
 
   const isManager = shift?.role === "Manager";
 
   const refresh = useCallback(async () => {
     if (!staff) return;
-    const s = await getMyShiftToday(staff.sessionToken, jobType);
+    const s = await resolveShiftForScreen(staff.sessionToken, jobType, shiftId);
     setShift(s);
     if (s) {
       const [jobRows, crewRows, rateRows] = await Promise.all([
@@ -68,8 +78,15 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
       setCandidates(crewRows);
       setRateOptions(rateRows);
       setSelectedRateOption((prev) => prev ?? rateRows[0] ?? null);
+      if (jobType === "container") {
+        const open = jobRows.filter((j) => j.job_type === "container" && j.status !== "finalised");
+        const rows = await Promise.all(
+          open.map((j) => getContainerChecklist(staff.sessionToken, j.job_id).catch(() => null))
+        );
+        setChecklists(Object.fromEntries(open.map((j, i) => [j.job_id, rows[i]])));
+      }
     }
-  }, [staff, jobType]);
+  }, [staff, jobType, shiftId]);
 
   // Reload every time the screen comes into view, so a shift or container
   // added in the web app after the app was opened still shows up.
@@ -158,6 +175,11 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
     await withBusy(() => addNcr(staff.sessionToken, jobId, Array.from(selectedIssues)));
     setEditorMode(null);
     setExpandedJobId(null);
+  }
+
+  // Rework jobs have no checklist; containers need all 4 steps done.
+  function checklistDone(job: Job) {
+    return job.job_type !== "container" || checklistProgress(checklists[job.job_id]) === CHECKLIST_STEPS;
   }
 
   if (loading) return null;
@@ -299,6 +321,19 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
                 </ThemedText>
               )}
 
+              {job.job_type === "container" && job.status !== "finalised" && (
+                <View style={styles.checklistRow}>
+                  <ThemedText
+                    type="small"
+                    themeColor={checklistProgress(checklists[job.job_id]) === CHECKLIST_STEPS ? "successText" : "warningText"}
+                    style={{ flex: 1 }}
+                  >
+                    Checklist {checklistProgress(checklists[job.job_id])}/{CHECKLIST_STEPS}
+                  </ThemedText>
+                  <SmallButton label="Checklist" onPress={() => setChecklistJobId(job.job_id)} theme={theme} />
+                </View>
+              )}
+
               {isManager && job.status !== "finalised" && (
                 <View style={styles.row}>
                   {job.status === "pending" && (
@@ -321,7 +356,12 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
                         theme={theme}
                       />
                       <SmallButton label="Raise NCR" onPress={() => openNcrEditor(job)} theme={theme} />
-                      <SmallButton label="Finalise" onPress={() => openParticipationEditor(job)} theme={theme} />
+                      <SmallButton
+                        label="Finalise"
+                        onPress={() => openParticipationEditor(job)}
+                        theme={theme}
+                        disabled={!checklistDone(job)}
+                      />
                     </>
                   )}
                   {job.status === "paused" && (
@@ -332,6 +372,11 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
                     />
                   )}
                 </View>
+              )}
+              {isManager && job.status === "started" && !checklistDone(job) && (
+                <ThemedText type="small" themeColor="textSecondary">
+                  Finish the checklist before finalising this container.
+                </ThemedText>
               )}
 
               {expandedJobId === job.job_id && editorMode === "crew" && (
@@ -411,6 +456,17 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
           ))}
         </SafeAreaView>
       </ScrollView>
+      {staff && (
+        <ContainerChecklistModal
+          key={checklistJobId ?? "none"}
+          visible={checklistJobId !== null}
+          job={jobs.find((j) => j.job_id === checklistJobId) ?? null}
+          checklist={checklistJobId ? (checklists[checklistJobId] ?? null) : null}
+          token={staff.sessionToken}
+          onClose={() => setChecklistJobId(null)}
+          onChanged={refresh}
+        />
+      )}
     </ThemedView>
   );
 }
@@ -445,15 +501,18 @@ function SmallButton({
   label,
   onPress,
   theme,
+  disabled,
 }: {
   label: string;
   onPress: () => void;
   theme: Record<string, string>;
+  disabled?: boolean;
 }) {
   return (
     <TouchableOpacity
-      style={[styles.smallButton, { borderColor: theme.border }]}
+      style={[styles.smallButton, { borderColor: theme.border }, disabled && { opacity: 0.4 }]}
       onPress={onPress}
+      disabled={disabled}
     >
       <ThemedText type="small">{label}</ThemedText>
     </TouchableOpacity>
@@ -498,6 +557,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   editor: { gap: 8, marginTop: 8 },
+  checklistRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   participationRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   participationInput: {
     borderWidth: 1,

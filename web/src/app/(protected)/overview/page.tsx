@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { verifySession } from "@/lib/dal";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getStateFilter } from "@/lib/state/server";
+import { withState } from "@/lib/state/shared";
 import { addDays, shortDate, sydneyDate } from "@/lib/dashboard/dates";
 import {
   loadAttendance,
@@ -69,7 +71,8 @@ export default async function OverviewPage({
   let start = custom ? params.start! : addDays(today, -(preset - 1));
   const end = custom ? params.end! : today;
   if (custom && start < addDays(end, -(MAX_RANGE_DAYS - 1))) start = addDays(end, -(MAX_RANGE_DAYS - 1));
-  const range: Range = { start, end, today };
+  const state = await getStateFilter();
+  const range: Range = { start, end, today, state };
   const rangeLabel = custom ? `${shortDate(start)} – ${shortDate(end)}` : `last ${preset} days`;
 
   const rangeQuery: Record<string, string> = custom ? { range: "custom", start, end } : { range: String(preset) };
@@ -80,7 +83,7 @@ export default async function OverviewPage({
 
   return (
     <div className="flex flex-col gap-6 max-w-6xl">
-      <h1 className="text-lg font-semibold">Dashboard</h1>
+      <h1 className="text-lg font-semibold">{withState("Dashboard", state)}</h1>
 
       <nav className="flex flex-wrap gap-1 border-b border-border text-sm" aria-label="Dashboard sections">
         {visibleTabs.map((t) => (

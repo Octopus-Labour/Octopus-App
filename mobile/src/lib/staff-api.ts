@@ -46,6 +46,52 @@ export async function getMyShiftToday(token: string, shiftType: ShiftType) {
   return rows?.[0] ?? null;
 }
 
+// Every shift the person is rostered on today, across all work types (0019).
+// The Work tab uses this to open the right screen without asking.
+export interface RosteredShift {
+  shift_id: string;
+  shift_type: ShiftType;
+  customer_name: string;
+  role: string;
+  start_time: string;
+  status: string;
+  is_overtime: boolean;
+  signed_on: boolean;
+  finished: boolean;
+}
+
+export async function getMyShiftsToday(token: string) {
+  return (await call<RosteredShift[]>("get_my_shifts_today", { p_token: token })) ?? [];
+}
+
+export function toShiftToday(s: RosteredShift): ShiftToday {
+  return {
+    shift_id: s.shift_id,
+    customer_name: s.customer_name,
+    role: s.role,
+    start_time: s.start_time,
+    status: s.status,
+    is_overtime: s.is_overtime,
+  };
+}
+
+// Picks the shift a work screen should show: a shift of this type the
+// person is signed on to right now wins (so an approved overtime shift takes
+// over), then the one chosen on the Work tab, then the old per-type lookup.
+export async function resolveShiftForScreen(
+  token: string,
+  shiftType: ShiftType,
+  shiftId: string | undefined
+): Promise<ShiftToday | null> {
+  const list = await getMyShiftsToday(token);
+  const sameType = list.filter((s) => s.shift_type === shiftType);
+  const signedOn = sameType.find((s) => s.signed_on);
+  if (signedOn) return toShiftToday(signedOn);
+  const chosen = shiftId ? list.find((s) => s.shift_id === shiftId) : undefined;
+  if (chosen) return toShiftToday(chosen);
+  return getMyShiftToday(token, shiftType);
+}
+
 export interface BreakRow {
   id: string;
   start_time: string;
@@ -239,6 +285,103 @@ export function finaliseJob(
 
 export function addNcr(token: string, jobId: string, issues: string[]) {
   return call<string>("add_ncr", { p_token: token, p_job_id: jobId, p_issues: issues });
+}
+
+// ---- Container checklist (0019) ----
+
+export interface ContainerChecklist {
+  container_number: string | null;
+  has_empty_photo: boolean;
+  has_number_photo: boolean;
+  detected_number: string | null;
+  number_matches: boolean | null;
+  number_confirmed: boolean;
+  swept: boolean;
+  damage: boolean | null;
+  damage_notes: string | null;
+}
+
+export const CHECKLIST_STEPS = 4;
+
+// How many of the 4 checklist steps are done: empty photo, number photo
+// (matching or confirmed by hand), swept, damage answered.
+export function checklistProgress(c: ContainerChecklist | null | undefined) {
+  if (!c) return 0;
+  return [
+    c.has_empty_photo,
+    c.has_number_photo && (c.number_matches === true || c.number_confirmed),
+    c.swept,
+    c.damage !== null,
+  ].filter(Boolean).length;
+}
+
+export async function getContainerChecklist(token: string, jobId: string) {
+  const rows = await call<ContainerChecklist[]>("get_container_checklist", { p_token: token, p_job_id: jobId });
+  return rows?.[0] ?? null;
+}
+
+export function saveContainerChecks(
+  token: string,
+  jobId: string,
+  swept: boolean,
+  damage: boolean | null,
+  damageNotes: string | null
+) {
+  return call<void>("save_container_checks", {
+    p_token: token,
+    p_job_id: jobId,
+    p_swept: swept,
+    p_damage: damage,
+    p_damage_notes: damageNotes,
+  });
+}
+
+// The secondary check when the photo doesn't match: take the number read
+// from the photo, or confirm the typed number with a note.
+export function resolveContainerNumber(token: string, jobId: string, useDetected: boolean, note?: string) {
+  return call<void>("resolve_container_number", {
+    p_token: token,
+    p_job_id: jobId,
+    p_use_detected: useDetected,
+    p_note: note ?? null,
+  });
+}
+
+// Photos go through the web app (it holds the Storage upload rights and
+// reads the container number with AI), not straight to Supabase.
+const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? "https://octopus-app-web.vercel.app";
+
+export interface ContainerPhotoResult {
+  detectedNumber: string | null;
+  typedNumber: string | null;
+  matches: boolean | null;
+  checkDigitOk: boolean | null;
+}
+
+export async function uploadContainerPhoto(
+  token: string,
+  jobId: string,
+  kind: "empty" | "number",
+  imageBase64: string,
+  typedNumber?: string
+): Promise<ContainerPhotoResult> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/mobile/container-photo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, jobId, kind, imageBase64, mediaType: "image/jpeg", typedNumber }),
+    });
+  } catch {
+    throw new Error("Couldn't upload the photo. Check your connection and try again.");
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message: string = body?.error ?? `Upload failed (${res.status})`;
+    if (message.includes(SESSION_EXPIRED_MESSAGE)) onSessionExpired?.();
+    throw new Error(message);
+  }
+  return body as ContainerPhotoResult;
 }
 
 export interface PayItem {

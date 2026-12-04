@@ -3,6 +3,8 @@ import { redirect } from "next/navigation";
 import { verifySession } from "@/lib/dal";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { fetchReport } from "@/lib/supabase/paging";
+import { getStateFilter, idsInState } from "@/lib/state/server";
+import { withState } from "@/lib/state/shared";
 import { aggregateByGroup, periodBounds, type GroupBy, type GroupedRow } from "@/lib/reports";
 
 type View = "customer" | "staff";
@@ -51,16 +53,24 @@ export default async function BillingPage({
   const filterValue = params.filter || null;
   const level: "summary" | "detail" = filterValue ? "detail" : "summary";
 
+  const state = await getStateFilter();
   const supabase = await createSupabaseServerClient();
 
-  const data = await fetchReport<BillingRow | PayRow>(
-    supabase,
-    view === "customer" ? "admin_get_billing_report" : "admin_get_pay_report",
-    start,
-    end
-  );
+  // With a state picked: invoicing by the customer's state, pays by the
+  // staff member's home state (staff with no home state set are left out).
+  const [data, inState] = await Promise.all([
+    fetchReport<BillingRow | PayRow>(
+      supabase,
+      view === "customer" ? "admin_get_billing_report" : "admin_get_pay_report",
+      start,
+      end
+    ),
+    state ? idsInState(supabase, view === "customer" ? "customers" : "profiles", state) : Promise.resolve(null),
+  ]);
 
-  const rows = (data ?? []) as (BillingRow | PayRow)[];
+  const rows = ((data ?? []) as (BillingRow | PayRow)[]).filter(
+    (r) => !inState || inState.has(view === "customer" ? (r as BillingRow).customer_id : (r as PayRow).staff_id)
+  );
   const dimensionLabel = view === "customer" ? "Customer" : "Staff";
   const dimensionOf = (r: BillingRow | PayRow) =>
     view === "customer" ? (r as BillingRow).customer_name : (r as PayRow).staff_name;
@@ -100,11 +110,12 @@ export default async function BillingPage({
     end,
     groupBy,
     ...(filterValue ? { filter: filterValue } : {}),
+    ...(state ? { state } : {}),
   }).toString()}`;
 
   return (
     <div className="flex flex-col gap-6 max-w-4xl">
-      <h1 className="text-lg font-semibold">Billing</h1>
+      <h1 className="text-lg font-semibold">{withState("Billing", state)}</h1>
 
       <div className="flex gap-2 border border-border rounded p-1 text-sm self-start">
         <Link
@@ -201,7 +212,7 @@ export default async function BillingPage({
             {grouped.length === 0 && (
               <tr>
                 <td colSpan={4} className="py-2 text-text-secondary">
-                  Nothing recorded for this range.
+                  {state ? `Nothing recorded in ${state} for this range.` : "Nothing recorded for this range."}
                 </td>
               </tr>
             )}
@@ -242,7 +253,7 @@ export default async function BillingPage({
             {detailRows.length === 0 && (
               <tr>
                 <td colSpan={5} className="py-2 text-text-secondary">
-                  Nothing recorded for this range.
+                  {state ? `Nothing recorded in ${state} for this range.` : "Nothing recorded for this range."}
                 </td>
               </tr>
             )}

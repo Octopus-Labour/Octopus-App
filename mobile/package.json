@@ -12,6 +12,8 @@
     "expo-font": "~57.0.1",
     "expo-glass-effect": "~57.0.1",
     "expo-image": "~57.0.2",
+    "expo-image-manipulator": "~57.0.23",
+    "expo-image-picker": "~57.0.22",
     "expo-linking": "~57.0.5",
     "expo-notifications": "~57.0.26",
     "expo-router": "~57.0.12",
@@ -34,6 +36,7 @@
   },
   "devDependencies": {
     "@types/react": "~19.2.2",
+    "eslint-config-expo": "~57.0.2",
     "typescript": "~6.0.3"
   },
   "scripts": {

@@ -25,13 +25,16 @@ export async function proxy(request: NextRequest) {
     }
   );
 
-  // refreshes the auth session cookie if needed — required for Server Components,
-  // which can only read cookies, not write them
-  await supabase.auth.getUser();
+  // Refreshes the auth session cookie if needed — required for Server
+  // Components, which can only read cookies, not write them. getClaims()
+  // refreshes an expiring session like getUser() did, but verifies the JWT
+  // locally instead of calling Supabase Auth on every request.
+  await supabase.auth.getClaims();
 
   return response;
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Skip static files and the mobile app's API (PIN-based, no cookies).
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/mobile/).*)"],
 };
