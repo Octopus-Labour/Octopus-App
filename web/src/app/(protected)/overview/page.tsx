@@ -395,8 +395,43 @@ async function ProductivityTab({ supabase, range, rangeLabel }: { supabase: Sb; 
           <HBarChart items={p.hoursBySite} format="hours" />
         </ChartCard>
       </div>
+      {p.handEntered.length > 0 && (
+        <section>
+          <h2 className="font-semibold mb-2">Container times entered by hand</h2>
+          <p className="text-xs text-text-muted mb-2">
+            The crew discarded the recorded time when finalising. The averages above use the entered time.
+          </p>
+          <table className="text-sm w-full">
+            <thead>
+              <tr className="text-left text-text-secondary">
+                <th className="py-2 pr-4 font-medium">Date</th>
+                <th className="py-2 pr-4 font-medium">Site</th>
+                <th className="py-2 pr-4 font-medium">Container</th>
+                <th className="py-2 pr-4 font-medium">Recorded</th>
+                <th className="py-2 pr-4 font-medium">Entered</th>
+                <th className="py-2 font-medium">Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {p.handEntered.map((h) => (
+                <tr key={h.id} className="border-t border-border">
+                  <td className="py-2 pr-4 whitespace-nowrap">{h.date}</td>
+                  <td className="py-2 pr-4">{h.site}</td>
+                  <td className="py-2 pr-4">{h.container ?? "—"}</td>
+                  <td className="py-2 pr-4 text-text-secondary">
+                    {h.recorded === null ? "—" : formatValue(h.recorded, "minutes")}
+                  </td>
+                  <td className="py-2 pr-4">{formatValue(h.actual, "minutes")}</td>
+                  <td className="py-2">{h.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
       <p className="text-xs text-text-muted">
-        Container times depend on staff pressing start and finalise in the mobile app.
+        Container times depend on staff pressing start and finalise in the mobile app, unless the crew entered the
+        actual time by hand.
       </p>
     </div>
   );

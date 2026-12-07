@@ -195,6 +195,26 @@ export interface Job {
   pauses: { start_time: string; end_time?: string }[];
   crew: JobCrewMember[];
   ncr: NcrRow[];
+  // Set when the crew discarded the recorded time at finalise (0020).
+  actual_minutes?: number | null;
+  time_discard_reason?: string | null;
+}
+
+/** Minutes from start to now (or finalise), minus pauses. null before start. */
+export function recordedJobMinutes(job: Job, now = Date.now()): number | null {
+  if (!job.started_at) return null;
+  const end = job.finalised_at ? Date.parse(job.finalised_at) : now;
+  const paused = (job.pauses ?? []).reduce((sum, p) => {
+    const pEnd = p.end_time ? Date.parse(p.end_time) : end;
+    return sum + Math.max(0, pEnd - Date.parse(p.start_time));
+  }, 0);
+  return Math.max(0, Math.round((end - Date.parse(job.started_at) - paused) / 60_000));
+}
+
+export function formatMinutes(total: number): string {
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
 export function getJobsForShift(token: string, shiftId: string) {
@@ -274,12 +294,15 @@ export function resumeJob(token: string, jobId: string) {
 export function finaliseJob(
   token: string,
   jobId: string,
-  participation: { staff_id: string; participation_pct: number }[]
+  participation: { staff_id: string; participation_pct: number }[],
+  // Discard the recorded time and use this instead (reason required).
+  actualTime?: { minutes: number; reason: string }
 ) {
   return call<void>("finalise_job", {
     p_token: token,
     p_job_id: jobId,
     p_participation: participation,
+    ...(actualTime ? { p_actual_minutes: actualTime.minutes, p_discard_reason: actualTime.reason } : {}),
   });
 }
 

@@ -18,6 +18,8 @@ import {
   startJob,
   finaliseJob,
   checklistProgress,
+  formatMinutes,
+  recordedJobMinutes,
   CHECKLIST_STEPS,
   NCR_ISSUES,
   resolveShiftForScreen,
@@ -58,6 +60,11 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
   const [selectedStaffIds, setSelectedStaffIds] = useState<Set<string>>(new Set());
   const [participationValues, setParticipationValues] = useState<Record<string, string>>({});
   const [selectedIssues, setSelectedIssues] = useState<Set<string>>(new Set());
+  // Finalise: discard the recorded time and enter the actual time (0020).
+  const [discardTime, setDiscardTime] = useState(false);
+  const [discardReason, setDiscardReason] = useState("");
+  const [actualHours, setActualHours] = useState("");
+  const [actualMins, setActualMins] = useState("");
   // Container checklists by job id (0019), and which one is open.
   const [checklists, setChecklists] = useState<Record<string, ContainerChecklist | null>>({});
   const [checklistJobId, setChecklistJobId] = useState<string | null>(null);
@@ -151,7 +158,28 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
     const initial: Record<string, string> = {};
     for (const c of job.crew) initial[c.staff_id] = String(c.participation_pct ?? even);
     setParticipationValues(initial);
+    setDiscardTime(false);
+    setDiscardReason("");
+    setActualHours("");
+    setActualMins("");
   }
+
+  // Whole minutes from the hours/minutes boxes; null if not a usable time.
+  function enteredMinutes(): number | null {
+    const h = actualHours.trim() === "" ? 0 : Number(actualHours);
+    const m = actualMins.trim() === "" ? 0 : Number(actualMins);
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || m < 0 || m > 59) return null;
+    const total = h * 60 + m;
+    return total >= 1 && total <= 24 * 60 ? total : null;
+  }
+
+  const actualTimeError = !discardTime
+    ? null
+    : discardReason.trim() === ""
+      ? "Give a reason for discarding the recorded time."
+      : enteredMinutes() === null
+        ? "Enter the actual time (up to 24 hours)."
+        : null;
 
   async function saveFinalise(jobId: string) {
     if (!staff) return;
@@ -159,7 +187,11 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
       staff_id,
       participation_pct: Number(v) || 0,
     }));
-    await withBusy(() => finaliseJob(staff.sessionToken, jobId, participation));
+    const minutes = enteredMinutes();
+    const actualTime =
+      discardTime && minutes !== null ? { minutes, reason: discardReason.trim() } : undefined;
+    if (discardTime && !actualTime) return;
+    await withBusy(() => finaliseJob(staff.sessionToken, jobId, participation, actualTime));
     setEditorMode(null);
     setExpandedJobId(null);
   }
@@ -312,6 +344,12 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
                   : `${job.type} × ${job.quantity ?? 0}`}
               </ThemedText>
               <ThemedText type="small">Status: {job.status}</ThemedText>
+              {job.actual_minutes != null && (
+                <ThemedText type="small" themeColor="textSecondary">
+                  Time entered by hand: {formatMinutes(job.actual_minutes)}
+                  {job.time_discard_reason ? ` (${job.time_discard_reason})` : ""}
+                </ThemedText>
+              )}
               <ThemedText type="small">
                 Crew: {job.crew.length === 0 ? "none assigned" : job.crew.map((c) => c.full_name).join(", ")}
               </ThemedText>
@@ -423,7 +461,72 @@ export function JobWorkScreen({ jobType }: { jobType: "container" | "rework" }) 
                       <ThemedText type="small">%</ThemedText>
                     </View>
                   ))}
-                  <SmallButton label="Confirm finalise" onPress={() => saveFinalise(job.job_id)} theme={theme} />
+                  {job.job_type === "container" && (
+                    <View style={[styles.timeBox, { borderColor: theme.border }]}>
+                      <ThemedText type="small">
+                        Recorded time:{" "}
+                        {recordedJobMinutes(job) === null ? "—" : formatMinutes(recordedJobMinutes(job)!)}
+                        {" "}(excluding pauses)
+                      </ThemedText>
+                      <TouchableOpacity
+                        style={styles.checkRow}
+                        onPress={() => setDiscardTime((v) => !v)}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: discardTime }}
+                      >
+                        <View
+                          style={[
+                            styles.checkbox,
+                            { borderColor: theme.textSecondary },
+                            discardTime && { backgroundColor: theme.textPrimary },
+                          ]}
+                        />
+                        <ThemedText type="small">Time is wrong: discard it and enter the actual time</ThemedText>
+                      </TouchableOpacity>
+                      {discardTime && (
+                        <>
+                          <FormField
+                            label="Reason"
+                            value={discardReason}
+                            onChangeText={setDiscardReason}
+                            theme={theme}
+                          />
+                          <ThemedText type="small">Actual time taken</ThemedText>
+                          <View style={styles.participationRow}>
+                            <TextInput
+                              style={[styles.participationInput, { borderColor: theme.border, color: theme.textPrimary }]}
+                              keyboardType="number-pad"
+                              value={actualHours}
+                              onChangeText={setActualHours}
+                              placeholder="0"
+                              placeholderTextColor={theme.textSecondary}
+                            />
+                            <ThemedText type="small">h</ThemedText>
+                            <TextInput
+                              style={[styles.participationInput, { borderColor: theme.border, color: theme.textPrimary }]}
+                              keyboardType="number-pad"
+                              value={actualMins}
+                              onChangeText={setActualMins}
+                              placeholder="0"
+                              placeholderTextColor={theme.textSecondary}
+                            />
+                            <ThemedText type="small">min</ThemedText>
+                          </View>
+                          {actualTimeError && (
+                            <ThemedText type="small" themeColor="warningText">
+                              {actualTimeError}
+                            </ThemedText>
+                          )}
+                        </>
+                      )}
+                    </View>
+                  )}
+                  <SmallButton
+                    label="Confirm finalise"
+                    onPress={() => saveFinalise(job.job_id)}
+                    theme={theme}
+                    disabled={busy || actualTimeError !== null}
+                  />
                 </View>
               )}
 
@@ -558,6 +661,9 @@ const styles = StyleSheet.create({
   },
   editor: { gap: 8, marginTop: 8 },
   checklistRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  timeBox: { borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
+  checkRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  checkbox: { width: 20, height: 20, borderWidth: 2, borderRadius: 4 },
   participationRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   participationInput: {
     borderWidth: 1,

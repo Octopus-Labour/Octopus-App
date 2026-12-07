@@ -140,6 +140,10 @@ interface JobRow {
   started_at: string | null;
   finalised_at: string | null;
   pauses: { start_time: string; end_time?: string | null }[];
+  // Set when the crew discarded the recorded time at finalise (0020).
+  actual_minutes: number | null;
+  time_discard_reason: string | null;
+  container_number: string | null;
   shifts: { date: string; customer_id: string };
 }
 
@@ -147,7 +151,9 @@ function fetchJobs(sb: Supabase, start: string, end: string) {
   return fetchAllRows<JobRow>((from, to) =>
     sb
       .from("jobs")
-      .select("id, job_type, size, status, started_at, finalised_at, pauses, shifts!inner(date, customer_id)")
+      .select(
+        "id, job_type, size, status, started_at, finalised_at, pauses, actual_minutes, time_discard_reason, container_number, shifts!inner(date, customer_id)"
+      )
       .gte("shifts.date", start)
       .lte("shifts.date", end)
       .order("id")
@@ -266,8 +272,8 @@ export async function loadMoney(sb: Supabase, { start, end, state }: Range) {
 // Productivity
 // ---------------------------------------------------------------------------
 
-/** Active minutes on a container: start → finalise, minus pauses. null if unusable. */
-function containerMinutes(j: JobRow): number | null {
+/** Recorded minutes: start → finalise, minus pauses. null if unusable. */
+function recordedMinutes(j: JobRow): number | null {
   if (!j.started_at || !j.finalised_at) return null;
   const fin = Date.parse(j.finalised_at);
   const paused = (j.pauses ?? []).reduce((sum, p) => {
@@ -276,6 +282,11 @@ function containerMinutes(j: JobRow): number | null {
   }, 0);
   const minutes = (fin - Date.parse(j.started_at) - paused) / 60_000;
   return minutes > 0 && minutes <= 24 * 60 ? minutes : null;
+}
+
+/** Time on a container: the hand-entered actual time if the crew gave one, else the recorded time. */
+function containerMinutes(j: JobRow): number | null {
+  return j.actual_minutes ?? recordedMinutes(j);
 }
 
 export async function loadProductivity(sb: Supabase, { start, end, state }: Range) {
@@ -307,6 +318,19 @@ export async function loadProductivity(sb: Supabase, { start, end, state }: Rang
     .map(([label, ms]) => ({ label, value: ms.reduce((a, b) => a + b, 0) / ms.length }))
     .sort((a, b) => b.value - a.value);
 
+  const handEntered = containers
+    .filter((j) => j.actual_minutes !== null)
+    .sort((a, b) => b.shifts.date.localeCompare(a.shifts.date))
+    .map((j) => ({
+      id: j.id,
+      date: shortDate(j.shifts.date),
+      site: site(j.shifts.customer_id),
+      container: j.container_number,
+      recorded: recordedMinutes(j),
+      actual: j.actual_minutes as number,
+      reason: j.time_discard_reason,
+    }));
+
   const sizes = sumBy(containers, (j) => (j.size === "20ft" || j.size === "40ft" ? j.size : "Other"), () => 1);
 
   const workedHours = paidHoursFor(signOns);
@@ -319,6 +343,7 @@ export async function loadProductivity(sb: Supabase, { start, end, state }: Rang
     reworkDone,
     avgMinutes,
     timedCount: timed.length,
+    handEntered,
     totalHours,
     containersPerDay: {
       categories: days.map(shortDate),
